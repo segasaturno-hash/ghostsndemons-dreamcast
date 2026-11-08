@@ -222,11 +222,12 @@ TARGET 	        = $(VERSION_NAME).elf
 TARGET_FINAL    = $(VERSION_NAME).bin
 TARGET_PLATFORM = DC
 BUILDING        = 1
-INCLUDES        = $(KOS_BASE)/../kos-ports/include/SDL \
-                  $(KOS_BASE)/../kos-ports/include/png \
-                  $(KOS_BASE)/../kos-ports/include/zlib \
-                  $(KOS_BASE)/../kos-ports/include/ogg \
-				  $(KOS_BASE)/../kos-ports/include/vorbis/include
+KOS_PORTS      ?= $(KOS_BASE)/../kos-ports
+INCLUDES        = $(KOS_PORTS)/include/SDL \
+                  $(KOS_PORTS)/include/png \
+                  $(KOS_PORTS)/include/zlib \
+                  $(KOS_PORTS)/include/ogg \
+                  $(KOS_PORTS)/include/vorbis/include
 ifeq ($(BUILD_DC), 0)
 BUILD_DEBUG     = 1
 endif
@@ -539,6 +540,20 @@ CFLAGS         += -G0
 endif
 
 
+ifdef BUILD_DC
+# Modern GCC (15+) defaults to C23, which this code base predates: use the C
+# standard KallistiOS itself was built with (KOS_CSTD, e.g. -std=gnu17) and keep
+# the GNU89 inline semantics the engine relies on ("inline" prototypes in headers
+# with regular definitions in the .c files).
+CFLAGS         += $(KOS_CSTD) -fgnu89-inline
+# Newer GCC releases flag the engine's bounded strncpy/strncat/sprintf idioms
+# heuristically: keep reporting them, but don't let them break the build.
+CFLAGS         += -Wno-error=stringop-truncation \
+                  -Wno-error=stringop-overflow \
+                  -Wno-error=format-overflow
+endif
+
+
 ifdef BUILD_SDL
 CFLAGS 	       += -DSDL
 endif
@@ -667,7 +682,7 @@ endif
 
 
 ifdef BUILD_DC
-LIBS           += -lSDL -ltremor
+LIBS           += -lSDL -lGL -ltremor
 endif
 
 
@@ -711,7 +726,7 @@ endif
 
 ifdef BUILD_DC
 all : $(TARGET) $(TARGET_FINAL)
-KOS_LOCAL_CFLAGS = -I$(KOS_BASE)/../kos-ports/include -ffast-math
+KOS_LOCAL_CFLAGS = -I$(KOS_PORTS)/include -ffast-math
 include $(KOS_BASE)/Makefile.rules
 %.o : %.c
 	@echo Compiling $(TARGET_PLATFORM) Port: $<...

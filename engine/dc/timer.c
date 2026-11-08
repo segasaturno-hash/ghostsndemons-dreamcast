@@ -14,16 +14,12 @@ static unsigned tickinit = 0;
 
 unsigned getTicks()
 {
-	uint32 milis=0, secs=0;
-	timer_ms_gettime(&secs, &milis);
-	return (((secs*1000)+milis)-tickinit);
+	return ((unsigned) timer_ms_gettime64()) - tickinit;
 }
 
 void borTimerInit()
 {
-	uint32 milis=0, secs=0;
-	timer_ms_gettime(&secs, &milis);
-	tickinit = (secs*1000)+milis;
+	tickinit = (unsigned) timer_ms_gettime64();
 }
 
 void borTimerExit() { }

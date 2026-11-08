@@ -14,6 +14,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <stdarg.h>
 #include <unistd.h>
 #include <sys/fcntl.h>
@@ -24,6 +25,16 @@
 #include "ram.h"
 #include "gdrom.h"
 #include "globals.h"
+
+/////////////////////////////////////////////////////////////////////////////
+
+// The legacy KallistiOS libc provided these; newlib only has the POSIX names.
+#ifndef stricmp
+#define stricmp  strcasecmp
+#endif
+#ifndef strnicmp
+#define strnicmp strncasecmp
+#endif
 
 /////////////////////////////////////////////////////////////////////////////
 

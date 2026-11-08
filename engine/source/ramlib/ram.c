@@ -68,7 +68,10 @@ static unsigned long stackSize = 0x00000000;
 #ifndef WIN
 #ifndef XBOX
 #ifndef LINUX
-#if (__GNUC__ > 3) && !DC
+#if DC
+// End of the program image, as declared by KallistiOS in <kos/linker.h>.
+extern uint8_t end[];
+#elif (__GNUC__ > 3)
 extern unsigned long _end;
 extern unsigned long _start;
 #else
@@ -199,7 +202,11 @@ void setSystemRam()
 #ifndef XBOX
 #ifndef LINUX
 #ifndef SYMBIAN
+#if DC
+    stackSize = (unsigned long)end - elfOffset;
+#else
     stackSize = (int)&_end - (int)&_start + ((int)&_start - elfOffset);
+#endif
 #endif
 #endif
 #endif

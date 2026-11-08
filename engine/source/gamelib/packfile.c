@@ -1430,7 +1430,7 @@ void packfile_music_read(fileliststruct *filelist, int dListTotal)
         getBasePath(packfile, filelist[i].filename, 1);
         if(stristr(packfile, ".pak"))
         {
-            memset(filelist[i].bgmTracks, 0, 256);
+            memset(filelist[i].bgmTracks, 0, sizeof(filelist[i].bgmTracks));
             filelist[i].nTracks = 0;
             fd = fopen(packfile, "rb");
             if(fd == NULL)

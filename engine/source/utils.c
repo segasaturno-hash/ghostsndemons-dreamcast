@@ -146,6 +146,7 @@ size_t getNewLineStart(char *buf)
     return res;
 }
 
+s_filelist paklist[20];
 FILE *openborLog = NULL;
 FILE *scriptLog = NULL;
 char debug_msg[2048];

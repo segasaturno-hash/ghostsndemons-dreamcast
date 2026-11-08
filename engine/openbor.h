@@ -940,9 +940,11 @@ if(n<1) n = 1;
 		 diff(other->position.y, self->position.y) <= 0.1)
 
 #define unfrozen(e) \
+		do { \
 		ent_set_colourmap(e, e->map);\
 		e->frozen = 0;\
-		e->freezetime = 0;
+		e->freezetime = 0;\
+		} while(0)
 
 #define validanim(e, a) ((e)->modeldata.animation[a]&&(e)->modeldata.animation[a]->numframes)
 
@@ -1375,7 +1377,7 @@ struct animlist
     struct animlist *next;
 };
 typedef struct animlist s_anim_list;
-s_anim_list *anim_list;
+extern s_anim_list *anim_list;
 
 typedef struct
 {
@@ -1708,7 +1710,7 @@ typedef struct
     int loadflag;
     int selectable;
 } s_modelcache;
-s_modelcache *model_cache;
+extern s_modelcache *model_cache;
 
 typedef struct
 {
