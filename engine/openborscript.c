@@ -743,6 +743,14 @@ const char *Script_GetFunctionName(void *functionRef)
     {
         return "changelayerproperty";
     }
+    else if (functionRef == ((void *)openbor_changebglayerproperty))
+    {
+        return "changebglayerproperty";
+    }
+    else if (functionRef == ((void *)openbor_changefglayerproperty))
+    {
+        return "changefglayerproperty";
+    }
     else if (functionRef == ((void *)openbor_getlevelproperty))
     {
         return "getlevelproperty";
@@ -1366,6 +1374,10 @@ void Script_LoadSystemFunctions()
                      (void *)openbor_getlayerproperty, "getlayerproperty");
     List_InsertAfter(&theFunctionList,
                      (void *)openbor_changelayerproperty, "changelayerproperty");
+    List_InsertAfter(&theFunctionList,
+                     (void *)openbor_changebglayerproperty, "changebglayerproperty");
+    List_InsertAfter(&theFunctionList,
+                     (void *)openbor_changefglayerproperty, "changefglayerproperty");
     List_InsertAfter(&theFunctionList,
                      (void *)openbor_getlevelproperty, "getlevelproperty");
     List_InsertAfter(&theFunctionList,
@@ -12443,6 +12455,38 @@ chglayerproperty_error3:
 }
 
 
+// ===== alias de compatibilidad (builds antiguas): change[bf]glayerproperty(idx, prop, val) =====
+static HRESULT _changelayerproperty_alias(int type, const char *name, ScriptVariant **varlist, ScriptVariant **pretvar, int paramCount)
+{
+    ScriptVariant tvar;
+    ScriptVariant *args[4];
+    *pretvar = NULL;
+    if(paramCount < 3)
+    {
+        printf("Function %s must have 3 parameters: index, propertyname and value\n", name);
+        return E_FAIL;
+    }
+    ScriptVariant_Init(&tvar);
+    ScriptVariant_ChangeType(&tvar, VT_INTEGER);
+    tvar.lVal = type;
+    args[0] = &tvar;
+    args[1] = varlist[0];
+    args[2] = varlist[1];
+    args[3] = varlist[2];
+    return openbor_changelayerproperty(args, pretvar, 4);
+}
+
+HRESULT openbor_changebglayerproperty(ScriptVariant **varlist , ScriptVariant **pretvar, int paramCount)
+{
+    return _changelayerproperty_alias(_glt_bglayer, "changebglayerproperty", varlist, pretvar, paramCount);
+}
+
+HRESULT openbor_changefglayerproperty(ScriptVariant **varlist , ScriptVariant **pretvar, int paramCount)
+{
+    return _changelayerproperty_alias(_glt_fglayer, "changefglayerproperty", varlist, pretvar, paramCount);
+}
+
+
 // ===== level properties ======
 enum levelproperty_enum
 {
@@ -12535,6 +12579,12 @@ int mapstrings_levelproperty(ScriptVariant **varlist, int paramCount)
     if(paramCount < 1)
     {
         return 1;
+    }
+    /* compat-2397: rock -> rocking (nombre antiguo de la propiedad) */
+    if(varlist[0]->vt == VT_STR && stricmp((char *)StrCache_Get(varlist[0]->strVal), "rock") == 0)
+    {
+        ScriptVariant_ChangeType(varlist[0], VT_INTEGER);
+        varlist[0]->lVal = _lp_rocking;
     }
     MAPSTRINGS(varlist[0], proplist, _lp_the_end,
                "Level property '%s' is not supported.\n");

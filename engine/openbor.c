@@ -27558,6 +27558,26 @@ void update_scroller()
 }
 
 
+/* compat-2397 neon: paletas propias para capas neon en PIXEL_x8 */
+#define COMPAT_NEON_SLOTS 32
+static int compat_neon_count = 0;
+static unsigned char compat_neon_pal[COMPAT_NEON_SLOTS][MAX_PAL_SIZE];
+static int compat_neon_used = 0;
+
+static unsigned char *compat_neon_table(s_layer *layer)
+{
+    unsigned char *src = NULL, *dst;
+    int i, pb = pixelbytes[(int)screenformat];
+    if(layer->gfx.screen && layer->gfx.screen->magic == screen_magic) src = layer->gfx.screen->palette;
+    else if(layer->gfx.sprite && layer->gfx.sprite->magic == sprite_magic) src = layer->gfx.sprite->palette;
+    if(!src || compat_neon_used >= COMPAT_NEON_SLOTS) return neontable;
+    dst = compat_neon_pal[compat_neon_used++];
+    memcpy(dst, src, PAL_BYTES);
+    for(i = 0; i < 8; i++)
+        memcpy(dst + (128 + i) * pb, src + (128 + ((i + compat_neon_count) & 7)) * pb, pb);
+    return dst;
+}
+
 void update_scrolled_bg()
 {
     int i = 0;
@@ -27605,6 +27625,7 @@ void update_scrolled_bg()
         }
         neon_time = time + (GAME_SPEED / 3);
         neon_count += 2;
+        compat_neon_count = neon_count; /* compat-2397 neon */
     }
 
     if(!freezeall)
@@ -27668,6 +27689,8 @@ void draw_scrolled_bg()
     int index = 0, x, z, i = 0, j, l, m;
     s_layer *layer;
     int width, height;
+
+    compat_neon_used = 0; /* compat-2397 neon */
 
     int vpx, vpy, vpw, vph;
 
@@ -27761,7 +27784,11 @@ void draw_scrolled_bg()
         }
         if(layer->neon)
         {
-            if(pixelformat != PIXEL_x8 || current_palette <= 0)
+            if(pixelformat == PIXEL_x8 && current_palette <= 0)
+            {
+                screenmethod.table = compat_neon_table(layer); /* compat-2397 neon */
+            }
+            else if(pixelformat != PIXEL_x8 || current_palette <= 0)
             {
                 screenmethod.table = neontable;
             }
