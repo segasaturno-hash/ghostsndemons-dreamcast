@@ -7028,6 +7028,29 @@ static int compat_file_has_main(char *path)
     return found;
 }
 
+/* compat-share scripts: una copia compilada por fichero, compartida entre modelos */
+#define COMPAT_SHARED_MAX 128
+static struct { char path[256]; Script *s; } compat_shared[COMPAT_SHARED_MAX];
+static int compat_nshared = 0;
+static Script *compat_shared_script(char *path, char *scriptname)
+{
+    int i;
+    Script *sc;
+    if(getenv("COMPAT_NOSHARE")) return NULL;
+    for(i = 0; i < compat_nshared; i++)
+        if(stricmp(compat_shared[i].path, path) == 0) return compat_shared[i].s;
+    if(compat_nshared >= COMPAT_SHARED_MAX || strlen(path) >= 256) return NULL;
+    sc = calloc(1, sizeof(Script));
+    if(!sc) return NULL;
+    Script_Init(sc, scriptname, path, 1);
+    if(!load_script(sc, path)) { Script_Clear(sc, 2); free(sc); return NULL; }
+    Script_Compile(sc);
+    strcpy(compat_shared[compat_nshared].path, path);
+    compat_shared[compat_nshared].s = sc;
+    compat_nshared++;
+    return sc;
+}
+
 size_t lcmHandleCommandScripts(ArgList *arglist, char *buf, Script *script, char *scriptname, char *filename, int compile, int first)
 {
     ptrdiff_t pos = 0;
@@ -7049,6 +7072,13 @@ size_t lcmHandleCommandScripts(ArgList *arglist, char *buf, Script *script, char
         char imp[512];
         snprintf(imp, sizeof(imp), "#import \"%s\"\n", GET_ARGP(1));
         result = Script_AppendText(script, imp, filename);
+    }
+    else if(compile && compat_shared_script(GET_ARGP(1), scriptname))
+    {
+        /* compat-share scripts: comparte la copia compilada del fichero */
+        Script_Copy(script, compat_shared_script(GET_ARGP(1), scriptname), 1);
+        result = 1;
+        compile = 0;
     }
     else
     {
