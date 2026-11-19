@@ -7006,6 +7006,28 @@ static size_t fetchInlineScript(char *buf, char **scriptbuf, ptrdiff_t *ppos, si
     return pos;
 }
 
+#include <ctype.h>
+/* compat-import animationscript: biblioteca sin main() -> #import (se compila una vez) */
+static int compat_file_has_main(char *path)
+{
+    char *b = NULL, *q;
+    size_t sz = 0;
+    int found = 1;
+    if(buffer_pakfile(path, &b, &sz) != 1 || !b) return 1;
+    found = 0;
+    for(q = b; *q; q++)
+    {
+        char *r = q + 4;
+        if(tolower((unsigned char)q[0]) != 'm' || tolower((unsigned char)q[1]) != 'a' ||
+           tolower((unsigned char)q[2]) != 'i' || tolower((unsigned char)q[3]) != 'n') continue;
+        if(q > b && (isalnum((unsigned char)q[-1]) || q[-1] == '_')) continue;
+        while(*r == ' ' || *r == '\t') r++;
+        if(*r == '(') { found = 1; break; }
+    }
+    free(b);
+    return found;
+}
+
 size_t lcmHandleCommandScripts(ArgList *arglist, char *buf, Script *script, char *scriptname, char *filename, int compile, int first)
 {
     ptrdiff_t pos = 0;
@@ -7021,6 +7043,12 @@ size_t lcmHandleCommandScripts(ArgList *arglist, char *buf, Script *script, char
             result = Script_AppendText(script, scriptbuf, filename);
             free(scriptbuf);
         }
+    }
+    else if(stricmp(scriptname, "animationscript") == 0 && !getenv("COMPAT_NOIMPORT") && !compat_file_has_main(GET_ARGP(1)))
+    {
+        char imp[512];
+        snprintf(imp, sizeof(imp), "#import \"%s\"\n", GET_ARGP(1));
+        result = Script_AppendText(script, imp, filename);
     }
     else
     {

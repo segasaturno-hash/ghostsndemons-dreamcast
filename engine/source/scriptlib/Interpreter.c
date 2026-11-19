@@ -229,8 +229,18 @@ HRESULT Interpreter_Call(Interpreter *pinterpreter)
         hr = currentCall->functionRef((ScriptVariant **)currentCall->theRefList->solidlist, &(pretvar), (int)currentCall->theRef->lVal);
         if(FAILED(hr))
         {
+            /* compat-2397 tolerante: registrar y seguir en vez de apagar el motor */
+            static void *seenref[64];
+            static int seencnt[64];
+            static int nseen = 0;
+            int si, quiet = 0;
+            for(si = 0; si < nseen && seenref[si] != (void *)currentCall->functionRef; si++);
+            if(si == nseen && nseen < 64) { seenref[nseen] = (void *)currentCall->functionRef; seencnt[nseen++] = 0; }
+            if(si < 64 && ++seencnt[si] > 5) quiet = 1;
+            hr = S_OK;
+            if(quiet) goto compat_tolerated;
             List_Includes(pinterpreter->ptheFunctionList, currentCall->functionRef);
-            printf("Script function '%s' returned an exception, check the manual for details.\n", List_GetName(pinterpreter->ptheFunctionList));
+            printf("Script function '%s' returned an exception (ignorada, compat 2397).\n", List_GetName(pinterpreter->ptheFunctionList));
             if(currentCall->theRef->lVal)
             {
                 printf(" parameters: ");
@@ -248,7 +258,8 @@ HRESULT Interpreter_Call(Interpreter *pinterpreter)
                 }
                 printf(" \n ");
             }
-
+compat_tolerated:
+            ;
         }
     }
     else

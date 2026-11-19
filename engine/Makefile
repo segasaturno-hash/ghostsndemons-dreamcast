@@ -430,7 +430,7 @@ endif
 
 
 ifdef BUILD_DC
-GAME_CONSOLE    = dc/dcport.o                                                                       \
+GAME_CONSOLE    = dc/dcport.o dc/dc_cdrom.o dc/dc_readahead.o                                                                       \
                   dc/bios.o                                                                         \
                   dc/gdrom.o                                                                        \
                   dc/timer.o                                                                        \
@@ -682,7 +682,7 @@ endif
 
 
 ifdef BUILD_DC
-LIBS           += -lSDL -lGL -ltremor
+LIBS           += -ltremor -Wl,--wrap=cdrom_read_toc,--wrap=fs_open,--wrap=fs_read,--wrap=fs_seek,--wrap=fs_tell,--wrap=fs_close
 endif
 
 

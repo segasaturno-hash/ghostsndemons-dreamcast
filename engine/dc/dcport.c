@@ -15,7 +15,8 @@
 
 /////////////////////////////////////////////////////////////////////////////
 
-char packfile[128] = {"bor.pak"};
+/* KOS 2.x: el pak se abre con el fs de KOS */
+char packfile[128] = {"/cd/BOR.PAK"};
 int cd_lba;
 
 /////////////////////////////////////////////////////////////////////////////
@@ -42,12 +43,9 @@ int main(int argc, char** argv)
 {
 	setSystemRam();
 	getRamStatus(BYTES);
-	packfile_mode(0);
-	if((cd_lba = gdrom_init()) <= 0)
-	{
-		printf("gdrom_init failed\n");
-		arch_reboot();
-	}
+	packfile_mode(1);   /* KOS 2.x: con cache (tabla del pak en RAM, datos en VRAM) */
+    /* KOS 2.x: sin la BIOS del GD-ROM; el pak se lee con el fs de KOS (/cd) */
+    cd_lba = 0;
 	openborMain(argc, argv);
 	return 0;
 }

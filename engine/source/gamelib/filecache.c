@@ -46,6 +46,12 @@ static int total_pakblocks;
 // BLOCKSIZE * BLOCKS; be sure to 64-byte-align
 static unsigned char *filecache;
 static unsigned char *filecache_head = NULL;
+#ifdef DC
+#include <malloc.h>
+#include <dc/pvr.h>
+void *dc_vram_alloc(unsigned int size);
+static unsigned char *dc_bounce = NULL;
+#endif
 
 // which pakblock is cached in each cacheblock?
 // -1 means invalid
@@ -469,6 +475,13 @@ void filecache_process(void)
                 sceIoctl(real_pakfd, SCE_FS_EXECUTING, &busy);
             }
             sceRead(real_pakfd, filecache + (cacheblock_read * filecache_blocksize), filecache_blocksize);
+#elif DC
+            /* KOS 2.x: lectura alineada en RAM (DMA, varios sectores por orden) y copia a VRAM */
+            lseek(real_pakfd, pakblock_read * filecache_blocksize, SEEK_SET);
+            if(read(real_pakfd, dc_bounce, filecache_blocksize) > 0)
+            {
+                pvr_txr_load(dc_bounce, filecache + (cacheblock_read * filecache_blocksize), filecache_blocksize);
+            }
 #else
             lseek(real_pakfd, pakblock_read * filecache_blocksize, SEEK_SET);
             read(real_pakfd, (char *) filecache + (cacheblock_read * filecache_blocksize), filecache_blocksize);
@@ -650,7 +663,13 @@ void filecache_init(int realfd, int pakcdsectors, int blocksize, unsigned char b
         exit(0);
     }
 #elif DC
-    filecache_head = (void *)(0xA5500000 - 64);
+    /* KOS 2.x: la cache sigue en VRAM (no gasta RAM), reservada con el gestor del PVR;
+       las lecturas pasan por un bufer alineado en RAM */
+    filecache_head = dc_vram_alloc(filecache_blocksize * filecache_blocks + 64);
+    if(!dc_bounce)
+    {
+        dc_bounce = memalign(32, filecache_blocksize);
+    }
 #else
     filecache_head = malloc(filecache_blocksize * filecache_blocks + 64);
 #endif
