@@ -7235,6 +7235,16 @@ void update_model_loadflag(s_model *model, char unload)
 
 s_model *load_cached_model(char *name, char *owner, char unload)
 {
+    /* compat-levelunload: tras el arranque, los modelos que no son 'load' se liberan al acabar el nivel */
+    if(startup_done && !getenv("COMPAT_NOLEVELUNLOAD"))
+    {
+        int compat_ci = get_cached_model_index(name);
+        if(compat_ci >= 0 && !model_cache[compat_ci].loadflag)
+        {
+            unload |= 1;
+        }
+    }
+
 
 
     s_model *newchar = NULL,
