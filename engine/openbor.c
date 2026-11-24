@@ -13109,7 +13109,7 @@ static void compat_segment_switch(int from)
     unsigned long long t0 = timer_ms_gettime64();
     int n = 0, freed, b;
     struct mallinfo compat_seg_m0 = mallinfo();
-    long compat_seg_big0 = compat_largest_free();
+    long compat_seg_big0 = 0;   /* (sin sondeo del hueco mayor en plena partida: imprime avisos de KOS por el serie) */
     printf("== Cambio de tramo en el spawn %d de %d\n", from, level->numspawns);
     freed = compat_free_unneeded(from, level->numspawns);       /* lo que ya no sale nunca */
     b = compat_preload_from(from, &n);
@@ -13127,7 +13127,7 @@ static void compat_segment_switch(int from)
         printf("   antes: monton %ld KB, libre dentro %ld KB en %d trozos, hueco mayor %ld KB | despues: monton %d KB, "
                "libre dentro %d KB en %d trozos, hueco mayor %ld KB\n", compat_seg_m0.uordblks / 1024L, compat_seg_m0.fordblks / 1024L,
                compat_seg_m0.ordblks, compat_seg_big0 / 1024, (int)mi.uordblks / 1024, (int)mi.fordblks / 1024, (int)mi.ordblks,
-               compat_largest_free() / 1024);
+               0L);
     }
 }
 #endif
