@@ -483,6 +483,9 @@ void screen_printf(s_screen *screen, int x, int y, int which, char *format, ...)
     int ox = x;
     s_font **sets, *font;
     int mbs, index, w, lf;
+#ifdef DC
+    { extern int dc_overlay_dirty; dc_overlay_dirty = 1; }
+#endif
 
     which %= MAX_FONTS;
 

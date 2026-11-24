@@ -29,6 +29,9 @@
 
 #include "openborscript.h"
 #include "openbor.h"
+/* compat-ondemand */
+s_model *compat_model_ondemand(char *name, int index);
+#define compat_model_ondemand_s(n) compat_model_ondemand((n), -1)
 #include "soundmix.h"
 #include "globals.h"
 #include "ImportCache.h"
@@ -330,6 +333,46 @@ Script *alloc_script()
     return pscript;
 }
 
+/* compat-scriptstats */
+#ifdef DC
+#include <malloc.h>
+long compat_scr_bytes[3] = {0, 0, 0};   /* init, texto, compilar */
+unsigned long long compat_phase_us[8];   /* 0 init 1 analizar 2 compilar 3 sprites 4 sonido 5 disco */
+extern unsigned long long timer_us_gettime64(void);
+static void Script_Init_real(Script *pscript, char *theName, char *comment, int first);
+static int Script_AppendText_real(Script *pscript, char *text, char *path);
+static int Script_Compile_real(Script *pscript);
+void Script_Init(Script *pscript, char *theName, char *comment, int first)
+{
+    struct mallinfo a = mallinfo();
+    unsigned long long compat_tp = timer_us_gettime64();
+    Script_Init_real(pscript, theName, comment, first);
+    compat_phase_us[0] += timer_us_gettime64() - compat_tp;
+    compat_scr_bytes[0] += mallinfo().uordblks - a.uordblks;
+}
+int Script_AppendText(Script *pscript, char *text, char *path)
+{
+    struct mallinfo a = mallinfo();
+    unsigned long long compat_tp = timer_us_gettime64();
+    int r = Script_AppendText_real(pscript, text, path);
+    compat_phase_us[1] += timer_us_gettime64() - compat_tp;
+    compat_scr_bytes[1] += mallinfo().uordblks - a.uordblks;
+    return r;
+}
+int Script_Compile(Script *pscript)
+{
+    struct mallinfo a = mallinfo();
+    unsigned long long compat_tp = timer_us_gettime64();
+    int r = Script_Compile_real(pscript);
+    compat_phase_us[2] += timer_us_gettime64() - compat_tp;
+    compat_scr_bytes[2] += mallinfo().uordblks - a.uordblks;
+    return r;
+}
+#define Script_Init Script_Init_real
+#define Script_AppendText Script_AppendText_real
+#define Script_Compile Script_Compile_real
+static
+#endif
 void Script_Init(Script *pscript, char *theName, char *comment, int first)
 {
     if(first)
@@ -468,6 +511,9 @@ void Script_Clear(Script *pscript, int localclear)
 
 //append part of the script
 //Because the script might not be initialized in 1 time.
+#ifdef DC
+static
+#endif
 int Script_AppendText(Script *pscript, char *text, char *path)
 {
     int success;
@@ -1159,6 +1205,9 @@ int Script_MapStringConstants(Instruction *pInstruction)
 }
 
 //should be called only once after parsing text
+#ifdef DC
+static
+#endif
 int Script_Compile(Script *pscript)
 {
     int result;
@@ -1178,6 +1227,11 @@ int Script_Compile(Script *pscript)
     return result;
 }
 
+#ifdef DC
+#undef Script_Init
+#undef Script_AppendText
+#undef Script_Compile
+#endif
 int Script_IsInitialized(Script *pscript)
 {
     //if(pscript && pscript->initialized) pcurrentscript = pscript; //used by local script functions
@@ -7088,7 +7142,7 @@ HRESULT openbor_changeentityproperty(ScriptVariant **varlist , ScriptVariant **p
             printf("You must give a string value for entity name.\n");
             goto changeentityproperty_error;
         }
-        tempmodel = findmodel((char *)StrCache_Get(varlist[2]->strVal));
+        tempmodel = compat_model_ondemand_s((char *)StrCache_Get(varlist[2]->strVal));
         if(!tempmodel)
         {
             printf("Use must give an existing model's name for entity's default model name.\n");
@@ -10061,7 +10115,7 @@ HRESULT openbor_setspawnentry(ScriptVariant **varlist, ScriptVariant **pretvar, 
             printf("You must use a string value for spawn entry's name property: function setspawnentry.\n");
             goto setspawnentry_error;
         }
-        spawnentry.model = findmodel((char *)StrCache_Get(arg->strVal));
+        spawnentry.model = compat_model_ondemand_s((char *)StrCache_Get(arg->strVal));
         break;
     case _sse_alias:
         if(arg->vt != VT_STR)
@@ -10075,7 +10129,7 @@ HRESULT openbor_setspawnentry(ScriptVariant **varlist, ScriptVariant **pretvar, 
         {
             goto setspawnentry_error;
         }
-        spawnentry.itemmodel = findmodel((char *)StrCache_Get(arg->strVal));
+        spawnentry.itemmodel = compat_model_ondemand_s((char *)StrCache_Get(arg->strVal));
         spawnentry.item = spawnentry.itemmodel->name;
         spawnentry.itemindex = get_cached_model_index(spawnentry.item);
         spawnentry.itemplayer_count = 0;
@@ -10085,7 +10139,7 @@ HRESULT openbor_setspawnentry(ScriptVariant **varlist, ScriptVariant **pretvar, 
         {
             goto setspawnentry_error;
         }
-        tempmodel = findmodel((char *)StrCache_Get(arg->strVal));
+        tempmodel = compat_model_ondemand_s((char *)StrCache_Get(arg->strVal));
         if(!tempmodel)
         {
             spawnentry.item = NULL;
@@ -10101,7 +10155,7 @@ HRESULT openbor_setspawnentry(ScriptVariant **varlist, ScriptVariant **pretvar, 
         {
             goto setspawnentry_error;
         }
-        spawnentry.itemmodel = findmodel((char *)StrCache_Get(arg->strVal));
+        spawnentry.itemmodel = compat_model_ondemand_s((char *)StrCache_Get(arg->strVal));
         spawnentry.itemplayer_count = 2;
         break;
     case _sse_4pitem:
@@ -10109,7 +10163,7 @@ HRESULT openbor_setspawnentry(ScriptVariant **varlist, ScriptVariant **pretvar, 
         {
             goto setspawnentry_error;
         }
-        spawnentry.itemmodel = findmodel((char *)StrCache_Get(arg->strVal));
+        spawnentry.itemmodel = compat_model_ondemand_s((char *)StrCache_Get(arg->strVal));
         spawnentry.itemplayer_count = 3;
         break;
     case _sse_health:
@@ -10342,7 +10396,7 @@ HRESULT openbor_setspawnentry(ScriptVariant **varlist, ScriptVariant **pretvar, 
         {
             goto setspawnentry_error;
         }
-        spawnentry.weaponmodel = findmodel((char *)StrCache_Get(arg->strVal));
+        spawnentry.weaponmodel = compat_model_ondemand_s((char *)StrCache_Get(arg->strVal));
         break;
     default:
         //printf("Property name '%s' is not supported by setspawnentry.\n", propname);
@@ -13170,6 +13224,14 @@ HRESULT openbor_changelevelproperty(ScriptVariant **varlist , ScriptVariant **pr
 
     return S_OK;
 clperror:
+    {
+        /* compat: GnD llama a esto cada cuadro con un valor vacio; la consola serie del DC es lenta */
+        static int compat_clp_msgs = 0;
+        if(compat_clp_msgs++ >= 5)
+        {
+            return E_FAIL;
+        }
+    }
     printf("Function changelevelproperty(prop, value) received invalid value(s). \n");
     printf("Dumping values: ");
     for(i = 1; i < paramCount; i++)

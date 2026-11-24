@@ -1842,7 +1842,8 @@ void Parser_Unary_expr(Parser *pparser )
         {
             //convert to negative constant
             sprintf(buf, "-%s", pInstruction->theToken->theSource);
-            strcpy(pInstruction->theToken->theSource, buf);
+            strncpy(pInstruction->theToken->theSource, buf, TOKEN_SOURCE_LEN);
+            pInstruction->theToken->theSource[TOKEN_SOURCE_LEN] = '\0';
         }
         else if(pInstruction->OpCode == CONSTSTR)
         {
@@ -1865,7 +1866,8 @@ void Parser_Unary_expr(Parser *pparser )
         {
             //convert to negative constant
             sprintf(buf, "!%s", pInstruction->theToken->theSource);
-            strcpy(pInstruction->theToken->theSource, buf);
+            strncpy(pInstruction->theToken->theSource, buf, TOKEN_SOURCE_LEN);
+            pInstruction->theToken->theSource[TOKEN_SOURCE_LEN] = '\0';
         }
         else
         {

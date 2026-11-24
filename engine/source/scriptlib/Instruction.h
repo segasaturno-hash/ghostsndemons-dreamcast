@@ -23,9 +23,10 @@ typedef enum OpCode { CONSTSTR, CONSTDBL, CONSTINT, LOAD, SAVE, INC, DEC, FIELD,
 
 typedef struct Instruction
 {
-    unsigned OpCode;
-    unsigned jumpTargetType;
-    unsigned step;
+    /* compat DC: campos pequenos (antes 3 x unsigned) para ahorrar RAM por instruccion */
+    unsigned char OpCode;
+    unsigned char jumpTargetType;
+    unsigned short step;
     Token *theToken;
     CHAR *Label;//[MAX_STR_LEN+1];
     ScriptVariant *theVal;

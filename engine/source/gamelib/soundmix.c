@@ -320,6 +320,12 @@ static int loadwave(char *filename, char *packname, samplestruct *buf, unsigned 
     closepackfile(handle);
 
     buf->soundlen = maxsize / mulbytes;
+#ifdef DC
+    {
+        extern long compat_sound_bytes;     /* censo de RAM: muestras de sonido cargadas */
+        compat_sound_bytes += maxsize + 8;
+    }
+#endif
     buf->bits = fmt.samplebits;
     buf->frequency = fmt.samplerate;
     buf->channels = fmt.channels;
@@ -350,7 +356,25 @@ int sound_reload_sample(int index)
 
 
 // Load a sound or return index
+#ifdef DC
+extern unsigned long long compat_phase_us[8];
+extern unsigned long long timer_us_gettime64(void);
+static int sound_load_sample_real(char *filename, char *packfilename, int iLog);
 int sound_load_sample(char *filename, char *packfilename, int iLog)
+{
+    unsigned long long t0 = timer_us_gettime64();
+    unsigned long long g0 = compat_phase_us[6];
+    int r = sound_load_sample_real(filename, packfilename, iLog);
+    compat_phase_us[4] += (timer_us_gettime64() - t0) - (compat_phase_us[6] - g0);   /* sin la lectura del GD */
+    return r;
+}
+#define COMPAT_REAL_4
+#endif
+#ifdef DC
+static int sound_load_sample_real(char *filename, char *packfilename, int iLog)
+#else
+int sound_load_sample(char *filename, char *packfilename, int iLog)
+#endif
 {
     s_soundcache *cache;
     samplestruct sample;

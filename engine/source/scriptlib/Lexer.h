@@ -41,10 +41,17 @@ typedef enum MY_TOKEN_TYPE
 *  CToken -- This class encapsulates the tokens that CLexer creates.  It serves
 *  to encapsulate the information for OOD purposes.
 ******************************************************************************/
+/* compat DC: cada token compilado guardaba 128 bytes de texto (los de GnD miden 28 como mucho);
+   con 63 el pico de RAM al compilar un modelo baja a la mitad */
+#ifdef DC
+#define TOKEN_SOURCE_LEN 63
+#else
+#define TOKEN_SOURCE_LEN MAX_TOKEN_LENGTH
+#endif
 typedef struct Token
 {
     MY_TOKEN_TYPE theType;
-    CHAR theSource[MAX_TOKEN_LENGTH + 1];
+    CHAR theSource[TOKEN_SOURCE_LEN + 1];
     TEXTPOS theTextPosition;
     ULONG charOffset;
 } Token;

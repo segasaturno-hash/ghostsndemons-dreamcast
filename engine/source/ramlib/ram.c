@@ -265,5 +265,14 @@ void getRamStatus(int byte_size)
            getSystemRam(byte_size),
            getFreeRam(byte_size),
            getUsedRam(byte_size));
+#if DC
+    {
+        /* DC: lo que de verdad hay en uso dentro del monton (el "Free Ram" de arriba mide
+           cuanto ha crecido el monton, que no baja al liberar) */
+        struct mallinfo mi = mallinfo();
+        printf(" Monton: %d en uso, %d libre dentro, %d pedido al sistema (%d trozos libres)\n\n",
+               mi.uordblks, mi.fordblks, mi.arena, mi.ordblks);
+    }
+#endif
 }
 

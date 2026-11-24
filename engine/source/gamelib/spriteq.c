@@ -284,15 +284,79 @@ static void spriteq_sort()
     }
 }
 
+#ifdef DC
+/* perfil: cada ~3 s saca por la consola los elementos mas caros de dibujar (acumulado) */
+#include <kos.h>
+#include "../../dc/dcsprites.h"
+s_screen *dc_capture_screen = NULL;   /* pantalla cuyo dibujo se manda al PVR (vscreen en update) */
+typedef struct { void *frame; int type, w, h, alpha, flag, n, z, sx, sy, x, y; unsigned long long us; } compat_pitem;
+#define COMPAT_PMAX 24
+static compat_pitem compat_prof[COMPAT_PMAX];
+static int compat_nprof = 0, compat_pframes = 0, compat_pitems = 0;
+static unsigned long long compat_plast = 0;
+static void compat_prof_add(qstruct *q, unsigned long long us)
+{
+    int i, w = 0, h = 0, worst = 0;
+    if(q->type == SQT_SPRITE && q->frame) { w = ((s_sprite *)q->frame)->width; h = ((s_sprite *)q->frame)->height; }
+    else if(q->type == SQT_SCREEN && q->frame) { w = ((s_screen *)q->frame)->width; h = ((s_screen *)q->frame)->height; }
+    else if(q->type == SQT_BOX) { w = q->params[1]; h = q->params[2]; }
+    for(i = 0; i < compat_nprof; i++)
+    {
+        if(compat_prof[i].frame == q->frame && compat_prof[i].type == q->type && compat_prof[i].w == w && compat_prof[i].h == h)
+        {
+            compat_prof[i].us += us; compat_prof[i].n++; return;
+        }
+        if(compat_prof[i].us < compat_prof[worst].us) worst = i;
+    }
+    if(compat_nprof < COMPAT_PMAX) i = compat_nprof++;
+    else if(compat_prof[worst].us < us) i = worst;
+    else return;
+    compat_prof[i].frame = q->frame; compat_prof[i].type = q->type; compat_prof[i].w = w; compat_prof[i].h = h;
+    compat_prof[i].alpha = q->drawmethod.flag ? q->drawmethod.alpha : 0;
+    compat_prof[i].flag = q->drawmethod.flag ? ((q->drawmethod.scalex != 256 || q->drawmethod.scaley != 256) ? 1 : 0) |
+                          (q->drawmethod.rotate ? 2 : 0) | (q->drawmethod.water.watermode ? 4 : 0) | (q->drawmethod.remap ? 8 : 0) : 0;
+    compat_prof[i].us = us; compat_prof[i].n = 1;
+    compat_prof[i].z = q->z; compat_prof[i].x = q->x; compat_prof[i].y = q->y;
+    compat_prof[i].sx = q->drawmethod.flag ? q->drawmethod.scalex : 256;
+    compat_prof[i].sy = q->drawmethod.flag ? q->drawmethod.scaley : 256;
+}
+static void compat_prof_report(void)
+{
+    unsigned long long now = timer_us_gettime64();
+    int i, j;
+    compat_pframes++;
+    if(now - compat_plast < 3000000) return;
+    compat_plast = now;
+    /* ordenar de mayor a menor */
+    for(i = 0; i < compat_nprof; i++)
+        for(j = i + 1; j < compat_nprof; j++)
+            if(compat_prof[j].us > compat_prof[i].us) { compat_pitem t = compat_prof[i]; compat_prof[i] = compat_prof[j]; compat_prof[j] = t; }
+    printf("[dibujo] %d cuadros, %d elementos/cuadro. Los mas caros (ms/cuadro):\n", compat_pframes, compat_pitems / (compat_pframes ? compat_pframes : 1));
+    for(i = 0; i < compat_nprof && i < 8; i++)
+        printf("   tipo %d %dx%d alpha %d flags %d z %d escala %d/%d pos %d,%d: %d.%d ms (%d veces/cuadro)\n", compat_prof[i].type, compat_prof[i].w, compat_prof[i].h,
+               compat_prof[i].alpha, compat_prof[i].flag, compat_prof[i].z, compat_prof[i].sx, compat_prof[i].sy, compat_prof[i].x, compat_prof[i].y,
+               (int)(compat_prof[i].us / compat_pframes / 1000), (int)(compat_prof[i].us / compat_pframes / 100 % 10),
+               compat_prof[i].n / compat_pframes);
+    compat_nprof = 0; compat_pframes = 0; compat_pitems = 0;
+}
+#endif
+
 // newonly is 1 means don't draw locked sprites
 void spriteq_draw(s_screen *screen, int newonly, int minz, int maxz, int dx, int dy)
 {
     int i, x, y;
+#ifdef DC
+    unsigned long long compat_t0;
+#endif
 
     spriteq_sort();
 
     for(i = 0; i < spritequeue_len; i++)
     {
+#ifdef DC
+        compat_t0 = timer_us_gettime64();
+        compat_pitems++;
+#endif
         if((newonly && spriteq_locked && order[i] < queue + spriteq_old_len) || order[i]->z < minz || order[i]->z > maxz)
         {
             continue;
@@ -300,6 +364,40 @@ void spriteq_draw(s_screen *screen, int newonly, int minz, int maxz, int dx, int
 
         x = order[i]->x + dx;
         y = order[i]->y + dy;
+
+#ifdef DC
+        if(dc_spr_capture && screen == dc_capture_screen)
+        {
+            switch(order[i]->type)
+            {
+            case SQT_SPRITE:
+                if(order[i]->params[0])
+                {
+                    ((s_sprite *)(order[i]->frame))->centerx = order[i]->params[1];
+                    ((s_sprite *)(order[i]->frame))->centery = order[i]->params[2];
+                }
+                dc_spr_emit_sprite(x, y, order[i]->z, order[i]->sortid, order[i]->frame, &(order[i]->drawmethod));
+                break;
+            case SQT_SCREEN:
+                dc_spr_emit_screen(x, y, order[i]->z, order[i]->sortid, order[i]->frame, &(order[i]->drawmethod));
+                break;
+            case SQT_DOT:
+                dc_spr_emit_box(x, y, 1, 1, order[i]->z, order[i]->params[0], &(order[i]->drawmethod));
+                break;
+            case SQT_LINE:
+                dc_spr_emit_line(x, y, order[i]->params[1] + dx, order[i]->params[2] + dy, order[i]->z, order[i]->params[0], &(order[i]->drawmethod));
+                break;
+            case SQT_BOX:
+                dc_spr_emit_box(x, y, order[i]->params[1], order[i]->params[2], order[i]->z, order[i]->params[0], &(order[i]->drawmethod));
+                break;
+            default:
+                break;
+            }
+            compat_prof_add(order[i], timer_us_gettime64() - compat_t0);
+            continue;
+        }
+        dc_overlay_dirty = 1;
+#endif
 
         switch(order[i]->type)
         {
@@ -327,7 +425,13 @@ void spriteq_draw(s_screen *screen, int newonly, int minz, int maxz, int dx, int
         default:
             continue;
         }
+#ifdef DC
+        compat_prof_add(order[i], timer_us_gettime64() - compat_t0);
+#endif
     }
+#ifdef DC
+    compat_prof_report();
+#endif
 }
 
 // UT: lock the spriteq, don't clearn old sprites

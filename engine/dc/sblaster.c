@@ -14,10 +14,12 @@ static snd_stream_hnd_t handle = -1;
 
 int SB_thread(void *arg)
 {
+	/* antes: snd_stream_poll + thd_pass en bucle = espera activa que se comia media CPU.
+	   El bufer del stream da para ~46 ms: basta con mirarlo cada 10 ms y dormir mientras */
 	while(1)
 	{
 		snd_stream_poll(handle);
-		thd_pass();
+		thd_sleep(10);
 	}
 	return 0;
 }

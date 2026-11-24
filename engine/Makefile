@@ -430,7 +430,7 @@ endif
 
 
 ifdef BUILD_DC
-GAME_CONSOLE    = dc/dcport.o dc/dc_cdrom.o dc/dc_readahead.o                                                                       \
+GAME_CONSOLE    = dc/dcport.o dc/dc_cdrom.o dc/dc_readahead.o dc/dclayers.o dc/dcsprites.o                                                                     \
                   dc/bios.o                                                                         \
                   dc/gdrom.o                                                                        \
                   dc/timer.o                                                                        \
@@ -551,6 +551,8 @@ CFLAGS         += $(KOS_CSTD) -fgnu89-inline
 CFLAGS         += -Wno-error=stringop-truncation \
                   -Wno-error=stringop-overflow \
                   -Wno-error=format-overflow
+# dependencias de cabeceras: si cambia un .h se recompilan los .c que lo usan
+CFLAGS         += -MMD -MP
 endif
 
 
@@ -838,6 +840,10 @@ endif
 
 
 ifndef BUILD_PSP
+ifdef BUILD_DC
+-include $(OBJS:.o=.d)
+endif
+
 clean-all: clean-releases clean
 
 clean-releases:

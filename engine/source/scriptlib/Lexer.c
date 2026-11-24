@@ -17,7 +17,8 @@ void Token_Init(Token *ptoken, MY_TOKEN_TYPE theType, LPCSTR theSource, TEXTPOS 
     ptoken->theType = theType;
     ptoken->theTextPosition = theTextPosition;
     ptoken->charOffset = charOffset;
-    strcpy(ptoken->theSource, theSource );
+    strncpy(ptoken->theSource, theSource, TOKEN_SOURCE_LEN);
+    ptoken->theSource[TOKEN_SOURCE_LEN] = '\0';
 }
 
 //Construct from a pp_token
@@ -25,7 +26,12 @@ HRESULT Token_InitFromPreprocessor(Token *ptoken, pp_token *ppToken)
 {
     ptoken->theTextPosition = ppToken->theTextPosition;
     ptoken->charOffset = ppToken->charOffset;
-    strncpy(ptoken->theSource, ppToken->theSource, MAX_TOKEN_LENGTH);
+    strncpy(ptoken->theSource, ppToken->theSource, TOKEN_SOURCE_LEN);
+    ptoken->theSource[TOKEN_SOURCE_LEN] = '\0';
+    if(strlen(ppToken->theSource) > TOKEN_SOURCE_LEN && ppToken->theType != PP_TOKEN_STRING_LITERAL)
+    {
+        printf("Script: token demasiado largo, recortado: %s\n", ppToken->theSource);
+    }
 
     switch (ppToken->theType)
     {
@@ -62,7 +68,7 @@ HRESULT Token_InitFromPreprocessor(Token *ptoken, pp_token *ppToken)
         src = ppToken->theSource + 1; // skip first quote mark
         dest = ptoken->theSource;
 
-        while (*src && *src != '"')
+        while (*src && *src != '"' && dest < ptoken->theSource + TOKEN_SOURCE_LEN)
         {
             if (*src == '\\')
             {

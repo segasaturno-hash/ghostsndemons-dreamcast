@@ -10,6 +10,9 @@
 //         This file defines some commmon methods used by the gamelib
 ////////////////////////////////////////////////////////////////////////////
 
+#ifdef DC
+#include "../../dc/dclayers.h"
+#endif
 #include "types.h"
 #include "globals.h"
 #include "borendian.h"
@@ -201,6 +204,9 @@ unsigned char *create_multiply32_tbl()
 
 unsigned blend_multiply32(unsigned color1, unsigned color2)
 {
+#ifdef DC
+    if(color2 == DC_SCREEN_KEY) return color2;
+#endif
     unsigned char *tbl;
     if((tbl = blendtables[BLEND_MULTIPLY]))
     {
@@ -226,6 +232,9 @@ unsigned char *create_screen32_tbl()
 
 unsigned blend_screen32(unsigned color1, unsigned color2)
 {
+#ifdef DC
+    if(color2 == DC_SCREEN_KEY) return color2;
+#endif
     unsigned char *tbl;
     if((tbl = blendtables[BLEND_SCREEN]))
     {
@@ -251,6 +260,9 @@ unsigned char *create_overlay32_tbl()
 
 unsigned blend_overlay32(unsigned color1, unsigned color2)
 {
+#ifdef DC
+    if(color2 == DC_SCREEN_KEY) return color2;
+#endif
     int r1, g1, b1, r2, g2, b2;
     unsigned char *tbl;
     if((tbl = blendtables[BLEND_OVERLAY]))
@@ -280,6 +292,9 @@ unsigned char *create_hardlight32_tbl()
 
 unsigned blend_hardlight32(unsigned color1, unsigned color2)
 {
+#ifdef DC
+    if(color2 == DC_SCREEN_KEY) return color2;
+#endif
     int r1, g1, b1, r2, g2, b2;
     unsigned char *tbl;
     if((tbl = blendtables[BLEND_HARDLIGHT]))
@@ -308,6 +323,9 @@ unsigned char *create_dodge32_tbl()
 
 unsigned blend_dodge32(unsigned color1, unsigned color2)
 {
+#ifdef DC
+    if(color2 == DC_SCREEN_KEY) return color2;
+#endif
     unsigned r, g, b;
     unsigned char *tbl;
     if((tbl = blendtables[BLEND_DODGE]))
@@ -335,6 +353,9 @@ unsigned char *create_half32_tbl()
 
 unsigned blend_half32(unsigned color1, unsigned color2)
 {
+#ifdef DC
+    if(color2 == DC_SCREEN_KEY) return color2;
+#endif
     unsigned char *tbl;
     if((tbl = blendtables[BLEND_HALF]))
     {
@@ -347,6 +368,9 @@ unsigned blend_half32(unsigned color1, unsigned color2)
 
 unsigned blend_tint32(unsigned color1, unsigned color2)
 {
+#ifdef DC
+    if(color2 == DC_SCREEN_KEY) return color2;
+#endif
     unsigned c = tint32fp1(tintcolor, color1);
     return tint32fp2 ? tint32fp2(c, color2) : c;
 }
@@ -354,6 +378,9 @@ unsigned blend_tint32(unsigned color1, unsigned color2)
 //copy from below
 unsigned blend_rgbchannel32(unsigned color1, unsigned color2)
 {
+#ifdef DC
+    if(color2 == DC_SCREEN_KEY) return color2;
+#endif
     unsigned b1 = color1 >> 16, b2 = color2 >> 16;
     unsigned g1 = (color1 & 0xFF00) >> 8, g2 = (color2 & 0xFF00) >> 8;
     unsigned r1 = color1 & 0xFF, r2 = color2 & 0xFF;

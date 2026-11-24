@@ -12,6 +12,13 @@
 /////////////////////////////////////////////////////////////////////////////
 
 #include "openbor.h"
+extern long compat_sprite_bytes, compat_sprite_count, compat_sound_bytes;
+extern long compat_scr_bytes[3];
+#ifdef DC
+#include <malloc.h>
+#include "dc/dclayers.h"
+#include "dc/dcsprites.h"
+#endif
 #include "commands.h"
 #include "models.h"
 #include "translation.h"
@@ -58,6 +65,7 @@ s_modelcache       *model_cache         = NULL;
 s_anim_list        *anim_list           = NULL;
 
 int startup_done = 0; // startup is only called when a game is loaded. so when exitting from the menu we need a way to figure out which resources to free.
+s_model *compat_model_ondemand(char *name, int index); /* compat-ondemand */
 List *modelcmdlist = NULL;
 List *modelstxtcmdlist = NULL;
 List *levelcmdlist = NULL;
@@ -2682,7 +2690,11 @@ void clearsettings()
     savedata.gamma = 0;
     savedata.brightness = 0;
     savedata.usesound = 1;
+#ifdef DC
+    savedata.soundrate = 22050;     /* DC: los WAV del pak van a 22050 como mucho; la CPU mezcla la mitad */
+#else
     savedata.soundrate = 44100;
+#endif
     savedata.soundbits = 16;
     savedata.soundvol = 15;
     savedata.usemusic = 1;
@@ -4247,6 +4259,15 @@ void load_layer(char *filename, char *maskfilename, int index)
         return;
     }
 
+#ifdef DC
+    if(filename && level->layers[index].gfx.handle == NULL && !*maskfilename &&
+       !level->layers[index].drawmethod.water.watermode && !getenv("COMPAT_NODCLAYERS"))
+    {
+        level->layers[index].gfx.handle = dc_layer_load(filename,
+            (level->layers[index].drawmethod.alpha > 0 || level->layers[index].drawmethod.transbg),
+            level->layers[index].neon, &(level->layers[index].size.x), &(level->layers[index].size.y));
+    }
+#endif
     if(filename && level->layers[index].gfx.handle == NULL)
     {
         if(*maskfilename || ((level->layers[index].drawmethod.alpha > 0 || level->layers[index].drawmethod.transbg) && !level->layers[index].drawmethod.water.watermode))
@@ -4429,7 +4450,25 @@ void cachesprite(int index, int load)
 //             Actually the sprite pixel encoding method is the same, but a
 //             24bit palettte sprite should have a palette allocated at the end of
 //             pixel data, and the information is carried by the bitmap paramter.
+#ifdef DC
+extern unsigned long long compat_phase_us[8];
+extern unsigned long long timer_us_gettime64(void);
+static int loadsprite_real(char *filename, int ofsx, int ofsy, int bmpformat);
 int loadsprite(char *filename, int ofsx, int ofsy, int bmpformat)
+{
+    unsigned long long t0 = timer_us_gettime64();
+    unsigned long long g0 = compat_phase_us[6];
+    int r = loadsprite_real(filename, ofsx, ofsy, bmpformat);
+    compat_phase_us[3] += (timer_us_gettime64() - t0) - (compat_phase_us[6] - g0);   /* sin la lectura del GD */
+    return r;
+}
+#define COMPAT_REAL_3
+#endif
+#ifdef DC
+static int loadsprite_real(char *filename, int ofsx, int ofsy, int bmpformat)
+#else
+int loadsprite(char *filename, int ofsx, int ofsy, int bmpformat)
+#endif
 {
     ptrdiff_t i, size, len;
     s_bitmap *bitmap = NULL;
@@ -4481,6 +4520,8 @@ int loadsprite(char *filename, int ofsx, int ofsy, int bmpformat)
     size = fakey_encodesprite(bitmap);
     curr = malloc(sizeof(*curr));
     curr->sprite = malloc(size);
+    compat_sprite_bytes += size;
+    compat_sprite_count++;
     curr->filename = malloc(len + 1);
     if(curr == NULL || curr->sprite == NULL || curr->filename == NULL)
     {
@@ -4509,10 +4550,84 @@ int loadsprite(char *filename, int ofsx, int ofsy, int bmpformat)
     sprite_list->sprite->offsety = clipt;
     sprite_list->sprite->srcwidth = bitmap->width;
     sprite_list->sprite->srcheight = bitmap->height;
+#ifdef DC
+    dc_prep_attach(filename, sprite_list->sprite, clipl, clipt, bitmap->width, bitmap->height);
+    dc_nat_attach(filename, sprite_list->sprite, clipl, clipt);
+#endif
     freebitmap(bitmap);
     ++sprites_loaded;
     return sprites_loaded - 1;
 }
+
+#ifdef DC
+/* Banco de pruebas de sprites nativos (data/dcprep.txt): carga los fotogramas de prueba y los dibuja por
+   el render PVR real: arriba por la ruta antigua (conversion en el primer dibujado), abajo por la
+   preparada. Mide la carga, la primera aparicion y los cuadros siguientes, y deja la imagen 12 s. */
+extern int dc_prep_mode, dc_prep_nimgs, dc_prep_force_old;
+extern char dc_prep_pal[128], dc_prep_imgs[][96];
+void dc_frame_dump(const char *why);
+static void compat_prep_bench(void)
+{
+    static unsigned char pal[MAX_PAL_SIZE];
+    int idx[32], i, f, n;
+    unsigned load_us[32];
+    unsigned long long t0, first[2] = {0, 0}, rest[2] = {0, 0}, worst[2] = {0, 0};
+    s_drawmethod dm = plainmethod;
+    struct mallinfo m0, m1;
+    unsigned v0, v1;
+    dc_prep_config();
+    if(dc_prep_mode < 0 || !dc_prep_nimgs) return;
+    printf("[prep] banco de pruebas\n");
+    m0 = mallinfo();
+    v0 = pvr_mem_available();
+    n = dc_prep_nimgs;
+    for(i = 0; i < n; i++)
+    {
+        t0 = timer_us_gettime64();
+        idx[i] = loadsprite(dc_prep_imgs[i], 0, 0, pixelformat);
+        load_us[i] = (unsigned)(timer_us_gettime64() - t0);
+    }
+    m1 = mallinfo();
+    v1 = pvr_mem_available();
+    if(strcmp(dc_prep_pal, "-") && loadimagepalette(dc_prep_pal, packfile, pal))
+    {
+        dm.table = pal;
+        dm.flag = 1;
+    }
+    for(f = 0; f < 720; f++)
+    {
+        int row, x;
+        dc_fill_screen_key(vscreen);
+        dc_spr_begin_frame();
+        for(row = 0; row < 2; row++)
+        {
+            t0 = timer_us_gettime64();
+            dc_prep_force_old = (row == 0);
+            for(i = 0, x = 20; i < n; i++, x += 64)
+                if(idx[i] >= 0) dc_spr_emit_sprite(x, row ? 220 : 100, 0, 0, sprite_map[idx[i]].node->sprite, &dm);
+            dc_prep_force_old = 0;
+            t0 = timer_us_gettime64() - t0;
+            if(f == 0) first[row] = t0;
+            else { rest[row] += t0; if(t0 > worst[row]) worst[row] = t0; }
+        }
+        dc_spr_end_frame();
+        video_copy_screen(vscreen);
+        if(f == 0) dc_prep_release_ram();
+        if(f == 60)
+        {
+            struct mallinfo m2 = mallinfo();
+            printf("[prep] carga de %d fotogramas (ruta del motor + .dct + verificacion), us:", n);
+            for(i = 0; i < n; i++) printf(" %u", load_us[i]);
+            printf("\n[prep] RAM del montón: +%d bytes al cargar, +%d tras el primer cuadro; VRAM: -%u al cargar\n",
+                   (int)(m1.uordblks - m0.uordblks), (int)(m2.uordblks - m0.uordblks), v0 - v1);
+            printf("[prep] primer cuadro: fila antigua %u us, fila preparada %u us\n", (unsigned)first[0], (unsigned)first[1]);
+            printf("[prep] cuadros 2..60: fila antigua media %u us (peor %u), preparada media %u us (peor %u)\n",
+                   (unsigned)(rest[0] / 59), (unsigned)worst[0], (unsigned)(rest[1] / 59), (unsigned)worst[1]);
+            dc_prep_dump();
+        }
+    }
+}
+#endif
 
 void load_special_sprites()
 {
@@ -7233,7 +7348,50 @@ void update_model_loadflag(s_model *model, char unload)
     model->unload = unload;
 }
 
+/* compat-modelstats */
+long compat_sprite_bytes = 0, compat_sprite_count = 0;
+int compat_loads_n = 0;                 /* cargas de modelos y su tiempo (registro de cuadros lentos) */
+unsigned compat_loads_ms = 0;
+long compat_sound_bytes = 0;
+/* compat-cleanlevel: modelos cargados durante el arranque (se conservan entre niveles) */
+#define COMPAT_KEEPMAX 1024
+static char compat_keep[COMPAT_KEEPMAX];
+static s_model *load_cached_model_real(char *name, char *owner, char unload);
 s_model *load_cached_model(char *name, char *owner, char unload)
+{
+    s_model *m;
+#ifdef DC
+    struct mallinfo a = mallinfo(), b;
+    long sb = compat_sprite_bytes, sc = compat_sprite_count, sn = compat_sound_bytes;
+    long s0 = compat_scr_bytes[0], s1 = compat_scr_bytes[1], s2 = compat_scr_bytes[2];
+    extern unsigned long long timer_ms_gettime64(void);
+    extern unsigned long long compat_phase_us[8];
+    unsigned long long compat_t0 = timer_ms_gettime64(), compat_ph[8];
+    int compat_k;
+    for(compat_k = 0; compat_k < 8; compat_k++) compat_ph[compat_k] = compat_phase_us[compat_k];
+#endif
+    m = load_cached_model_real(name, owner, unload);
+#ifdef DC
+    for(compat_k = 0; compat_k < 8; compat_k++) compat_ph[compat_k] = compat_phase_us[compat_k] - compat_ph[compat_k];
+    compat_loads_n++;
+    compat_loads_ms += (unsigned)(timer_ms_gettime64() - compat_t0);
+    printf("  [%s] %d ms (%s): scripts init %d analizar %d compilar %d | sprites %d sonido %d | disco %d GD %d ms\n",
+           name, (int)(timer_ms_gettime64() - compat_t0), owner ? owner : "",
+           (int)(compat_ph[0] / 1000), (int)(compat_ph[1] / 1000), (int)(compat_ph[2] / 1000),
+           (int)(compat_ph[3] / 1000), (int)(compat_ph[4] / 1000), (int)(compat_ph[5] / 1000),
+           (int)(compat_ph[6] / 1000));
+#endif
+    if(m && !startup_done && m->index >= 0 && m->index < COMPAT_KEEPMAX) compat_keep[m->index] = 1;
+#ifdef DC
+    b = mallinfo();
+    printf("  [%s] %d KB (sprites %ld: %ld KB) (sonido %ld KB) -> monton %d KB\n", name, (int)(b.uordblks - a.uordblks) / 1024,
+           compat_sprite_count - sc, (compat_sprite_bytes - sb) / 1024, (compat_sound_bytes - sn) / 1024, (int)b.uordblks / 1024);
+    printf("      scripts: variables %ld KB, texto %ld KB, compilado %ld KB\n", (compat_scr_bytes[0] - s0) / 1024,
+           (compat_scr_bytes[1] - s1) / 1024, (compat_scr_bytes[2] - s2) / 1024);
+#endif
+    return m;
+}
+static s_model *load_cached_model_real(char *name, char *owner, char unload)
 {
     /* compat-levelunload: tras el arranque, los modelos que no son 'load' se liberan al acabar el nivel */
     if(startup_done && !getenv("COMPAT_NOLEVELUNLOAD"))
@@ -7241,7 +7399,7 @@ s_model *load_cached_model(char *name, char *owner, char unload)
         int compat_ci = get_cached_model_index(name);
         if(compat_ci >= 0 && !model_cache[compat_ci].loadflag)
         {
-            unload |= 1;
+            unload |= 3;   /* 1 = liberar el modelo, 2 = liberar sus sprites */
         }
     }
 
@@ -11986,6 +12144,13 @@ void free_level(s_level *lv)
     //offload layers
     for(i = 1; i < lv->numlayers; i++)
     {
+#ifdef DC
+        if(dc_layer_is(lv->layers[i].gfx.handle))
+        {
+            lv->layers[i].gfx.handle = NULL;
+            continue;
+        }
+#endif
         if(lv->layers[i].gfx.handle && lv->layers[i].gfx.handle != background)
         {
             if(lv->layers[i].gfx.sprite->magic == sprite_magic &&
@@ -11998,6 +12163,10 @@ void free_level(s_level *lv)
         }
     }
 
+#ifdef DC
+    lv->layers[0].gfx.handle = NULL;
+    dc_layers_reset();
+#endif
     //offload textobjs
     for(i = 0; i < lv->numtextobjs; i++)
     {
@@ -12095,6 +12264,175 @@ void free_level(s_level *lv)
 }
 
 
+/* compat-share gc: libera los scripts compartidos que ningun modelo cargado usa */
+static int compat_model_uses(s_model *m, void *interp)
+{
+    Script **p;
+    size_t k;
+    if(!m || !m->scripts) return 0;
+    p = (Script **)m->scripts;
+    for(k = 0; k < sizeof(s_scripts) / sizeof(Script *); k++)
+        if(p[k] && p[k]->pinterpreter == interp) return 1;
+    return 0;
+}
+static void compat_shared_gc(void)
+{
+    int i = 0, j, n = 0, used;
+    void *ip;
+    while(i < compat_nshared)
+    {
+        ip = compat_shared[i].s->pinterpreter;
+        used = 0;
+        for(j = 0; j < models_cached && !used; j++)
+            if(model_cache[j].model && compat_model_uses(model_cache[j].model, ip)) used = 1;
+        if(used) { i++; continue; }
+        Script_Clear(compat_shared[i].s, 2);
+        free(compat_shared[i].s);
+        compat_shared[i] = compat_shared[--compat_nshared];
+        n++;
+    }
+    printf("Scripts compartidos liberados: %d (quedan %d)\n", n, compat_nshared);
+    {
+        extern int ImportCache_GC(void);
+        extern int ImportCache_Count(void);
+        int nimp = ImportCache_GC();
+        printf("#import liberados: %d (quedan %d)\n", nimp, ImportCache_Count());
+    }
+}
+
+#ifdef DC
+/* compat-censo de scripts (solo mide, no cambia nada): recorre los scripts de todos los modelos
+   cargados, la cache de scripts compartidos y la de #import; cuenta cada interprete y cada Script
+   una sola vez y reparte los bytes reales (malloc_usable_size) por tipo de estructura. */
+#include <malloc.h>
+extern size_t malloc_usable_size(void *);
+#define CS_MAXI 1024
+typedef struct { Interpreter *ip; int kind; unsigned hash; long bytes; int ninstr; } cs_interp;
+static cs_interp cs_i[CS_MAXI];
+static int cs_ni;
+static void *cs_s[4096];
+static int cs_ns;
+static long cs_b[12];   /* 0 instrucciones 1 solidlist 2 valores 3 listas param 4 struct interprete
+                           5 imports 6 Script 7 varlist+vars 8 vars con nombre 9 comentario */
+static long cs_kind_bytes[4], cs_kind_n[4];   /* 0 modelo propio, 1 compartido fichero, 2 #import, 3 no propietario */
+static long us(void *p) { return p ? (long)malloc_usable_size(p) : 0; }
+
+static void cs_add_interp(Interpreter *ip, int kind)
+{
+    int i, n;
+    long before;
+    unsigned h = 2166136261u;
+    if(!ip) return;
+    for(i = 0; i < cs_ni; i++) if(cs_i[i].ip == ip) return;
+    if(cs_ni >= CS_MAXI) return;
+    before = cs_b[0] + cs_b[1] + cs_b[2] + cs_b[3] + cs_b[5];
+    n = ip->theInstructionList.size;
+    if(ip->compat_slab) cs_b[0] += us(ip->compat_slab);
+    cs_b[1] += us(ip->theInstructionList.solidlist);
+    for(i = 0; i < n && ip->theInstructionList.solidlist; i++)
+    {
+        Instruction *in = (Instruction *)ip->theInstructionList.solidlist[i];
+        if(!in) continue;
+        if(!ip->compat_slab) cs_b[0] += us(in);
+        cs_b[2] += us(in->theVal);
+        if(in->theRefList) cs_b[3] += us(in->theRefList) + us(in->theRefList->solidlist);
+        h = (h ^ in->OpCode) * 16777619u;
+        h = (h ^ (unsigned)(size_t)in->functionRef) * 16777619u;
+        h = (h ^ (unsigned)in->step) * 16777619u;
+    }
+    cs_b[5] += us(ip->compat_imports);
+    cs_i[cs_ni].ip = ip;
+    cs_i[cs_ni].kind = kind;
+    cs_i[cs_ni].hash = h ^ (unsigned)n;
+    cs_i[cs_ni].ninstr = n;
+    cs_i[cs_ni].bytes = cs_b[0] + cs_b[1] + cs_b[2] + cs_b[3] + cs_b[5] - before;
+    cs_kind_bytes[kind] += cs_i[cs_ni].bytes;
+    cs_kind_n[kind]++;
+    cs_ni++;
+}
+
+static void cs_add_script(Script *s, int kind)
+{
+    int i;
+    if(!s) return;
+    for(i = 0; i < cs_ns; i++) if(cs_s[i] == s) return;
+    if(cs_ns < 4096) cs_s[cs_ns++] = s;
+    cs_b[6] += us(s);
+    if(s->varlist)
+    {
+        cs_b[7] += us(s->varlist) + us(s->varlist->vars);
+        if(s->varlist->list) cs_b[8] += us(s->varlist->list) + (long)s->varlist->list->size * 24;
+    }
+    cs_b[9] += us(s->comment);
+    if(s->initialized && s->pinterpreter)
+    {
+        if(s->interpreterowner) { cs_b[4] += us(s->pinterpreter); cs_add_interp(s->pinterpreter, kind); }
+    }
+}
+
+void compat_script_census(const char *where)
+{
+    extern List imports;
+    int c, k, i, j, dup_n = 0;
+    long dup_b = 0, total;
+    memset(cs_b, 0, sizeof(cs_b));
+    memset(cs_kind_bytes, 0, sizeof(cs_kind_bytes));
+    memset(cs_kind_n, 0, sizeof(cs_kind_n));
+    cs_ni = cs_ns = 0;
+    /* 1) compartidos por fichero (propietarios de su interprete) */
+    for(i = 0; i < compat_nshared; i++) cs_add_script(compat_shared[i].s, 1);
+    /* 2) #import */
+    List_Reset(&imports);
+    for(i = 0; i < List_GetSize(&imports); i++)
+    {
+        cs_add_interp((Interpreter *)List_Retrieve(&imports), 2);
+        List_GotoNext(&imports);
+    }
+    /* 3) scripts de los modelos */
+    for(c = 0; c < models_cached; c++)
+    {
+        s_model *m = model_cache[c].model;
+        Script **p;
+        if(!m || !m->scripts) continue;
+        cs_b[10] += us(m->scripts);
+        p = (Script **)m->scripts;
+        for(k = 0; k < (int)(sizeof(s_scripts) / sizeof(Script *)); k++) cs_add_script(p[k], 0);
+    }
+    /* programas compilados identicos (mismo hash de opcodes) */
+    for(i = 0; i < cs_ni; i++)
+        for(j = 0; j < i; j++)
+            if(cs_i[j].hash == cs_i[i].hash && cs_i[j].ninstr == cs_i[i].ninstr && cs_i[i].ninstr > 0)
+            {
+                dup_n++;
+                dup_b += cs_i[i].bytes;
+                break;
+            }
+    total = 0;
+    for(i = 0; i < 11; i++) total += cs_b[i];
+    printf("== CENSO SCRIPTS (%s): %ld KB medidos, %d interpretes, %d Script\n", where, total / 1024, cs_ni, cs_ns);
+    printf("   instrucciones %ld KB | solidlist %ld KB | valores %ld KB | listas param %ld KB | struct interprete %ld KB | refs import %ld KB\n",
+           cs_b[0] / 1024, cs_b[1] / 1024, cs_b[2] / 1024, cs_b[3] / 1024, cs_b[4] / 1024, cs_b[5] / 1024);
+    printf("   Script %ld KB | varlist+vars indexadas %ld KB | vars con nombre ~%ld KB | comentarios %ld KB | s_scripts %ld KB\n",
+           cs_b[6] / 1024, cs_b[7] / 1024, cs_b[8] / 1024, cs_b[9] / 1024, cs_b[10] / 1024);
+    printf("   por origen: propios de modelo %ld KB (%ld) | compartidos fichero %ld KB (%ld) | #import %ld KB (%ld)\n",
+           cs_kind_bytes[0] / 1024, cs_kind_n[0], cs_kind_bytes[1] / 1024, cs_kind_n[1], cs_kind_bytes[2] / 1024, cs_kind_n[2]);
+    printf("   programas compilados repetidos: %d, %ld KB\n", dup_n, dup_b / 1024);
+    /* los mas grandes */
+    for(k = 0; k < 8; k++)
+    {
+        int best = -1;
+        for(i = 0; i < cs_ni; i++) if(cs_i[i].bytes > 0 && (best < 0 || cs_i[i].bytes > cs_i[best].bytes)) best = i;
+        if(best < 0) break;
+        printf("   %s: %d instrucciones, %ld KB (%s)\n", cs_i[best].ip->theSymbolTable.name,
+               cs_i[best].ninstr, cs_i[best].bytes / 1024, cs_i[best].kind == 0 ? "modelo" : cs_i[best].kind == 1 ? "compartido" : "#import");
+        cs_i[best].bytes = -cs_i[best].bytes;
+    }
+    for(i = 0; i < cs_ni; i++) if(cs_i[i].bytes < 0) cs_i[i].bytes = -cs_i[i].bytes;
+    printf("   sizeof: Instruction %d, ScriptVariant %d, List %d, Interpreter %d, Script %d; max_script_vars %d\n",
+           (int)sizeof(Instruction), (int)sizeof(ScriptVariant), (int)sizeof(List), (int)sizeof(Interpreter), (int)sizeof(Script), max_script_vars);
+}
+#endif
+
 void unload_level()
 {
     s_model *temp;
@@ -12117,6 +12455,24 @@ void unload_level()
         level->name = NULL;
         free_level(level);
         level = NULL;
+#ifdef DC
+        /* compat-cleanlevel: al acabar el nivel se descarga todo salvo lo cargado en el arranque,
+           los 'load' de models.txt y el modelo con el que juega cada jugador */
+        {
+            int compat_c, compat_p, compat_keepit;
+            for(compat_c = 0; compat_c < models_cached; compat_c++)
+            {
+                s_model *compat_m = model_cache[compat_c].model;
+                if(!compat_m || model_cache[compat_c].loadflag || compat_c >= COMPAT_KEEPMAX || compat_keep[compat_c]) continue;
+                compat_keepit = 0;
+                for(compat_p = 0; compat_p < MAX_PLAYERS; compat_p++)
+                {
+                    if(player[compat_p].name[0] && stricmp(player[compat_p].name, compat_m->name) == 0) compat_keepit = 1;
+                }
+                if(!compat_keepit) compat_m->unload |= 3;
+            }
+        }
+#endif
         temp = getFirstModel();
         do
         {
@@ -12139,6 +12495,7 @@ void unload_level()
             }
         }
         while(temp);
+        compat_shared_gc();
         printf("Done.\n");
         getRamStatus(BYTES);
 
@@ -12201,6 +12558,240 @@ static void addwall(float x, float z, float x1, float x2, float x3, float x4, fl
     level->numwalls++;
 }
 
+/* compat-defer: en DC los modelos del nivel se cargan al aparecer */
+static int compat_defer_models(void)
+{
+#ifdef DC
+    return startup_done && !getenv("COMPAT_NOLEVELDEFER");
+#else
+    return 0;
+#endif
+}
+
+#ifdef DC
+/* compat-segment: el nivel se juega por tramos. Al cargar se precargan los modelos de los
+   enemigos en orden de aparicion mientras quede RAM; al llegar al primero que no entro hay un
+   unico corte que libera lo que ya no sale y precarga el tramo siguiente. */
+static int compat_seg_next = 0;
+
+static long compat_free_ram(void)
+{
+    struct mallinfo mi = mallinfo();
+    return (long)(0x8CFF0000u - (unsigned)sbrk(0)) + (long)mi.fordblks;
+}
+
+static int compat_model_alive(s_model *m)
+{
+    int e;
+    for(e = 0; e < ent_max; e++)
+    {
+        entity *en = ent_list[e];
+        if(en && en->exists && (en->model == m || en->defaultmodel == m)) return 1;
+    }
+    return 0;
+}
+
+static int compat_spawn_model(int sp, int k)
+{
+    int idx = k == 0 ? level->spawnpoints[sp].index : (k == 1 ? level->spawnpoints[sp].itemindex : level->spawnpoints[sp].weaponindex);
+    return (idx >= 0 && idx < models_cached) ? idx : -1;
+}
+
+/* el modelo c sale en lo que queda del tramo actual */
+static int compat_needed_now(int c)
+{
+    int i, k;
+    if(!level) return 0;
+    for(i = current_spawn; i < compat_seg_next && i < level->numspawns; i++)
+        for(k = 0; k < 3; k++)
+            if(compat_spawn_model(i, k) == c) return 1;
+    return 0;
+}
+
+/* precarga desde el spawn 'from'; devuelve el primer spawn que ya no cupo */
+static int compat_in_levelload = 0;
+void update_loading(s_loadingbar *s,  int value, int max);
+static int compat_preload_from(int from, int *nloaded)
+{
+    long reserve = getenv("COMPAT_RESERVE_KB") ? atol(getenv("COMPAT_RESERVE_KB")) * 1024L : 2560L * 1024L;
+    int i, k, idx;
+    for(i = from; i < level->numspawns; i++)
+    {
+        for(k = 0; k < 3; k++)
+        {
+            idx = compat_spawn_model(i, k);
+            if(idx < 0 || model_cache[idx].model) continue;
+            if(compat_free_ram() < reserve) return i;
+            if(compat_in_levelload)
+            {
+                update_loading(&loadingbg[1], i, level->numspawns);    /* la barra avanza */
+            }
+            load_cached_model(model_cache[idx].name, "precarga", 3);
+            (*nloaded)++;
+        }
+    }
+    return level->numspawns;
+}
+
+/* libera los modelos que no estan en juego y no salen en los spawns [from, to) */
+static int compat_free_unneeded(int from, int to)
+{
+    char *need = calloc(models_cached + 1, 1);
+    int i, k, c, idx, n = 0;
+    s_model *m;
+    if(!need) return 0;
+    for(i = from; i < to; i++)
+        for(k = 0; k < 3; k++)
+            if((idx = compat_spawn_model(i, k)) >= 0) need[idx] = 1;
+    for(c = 0; c < models_cached; c++)
+    {
+        m = model_cache[c].model;
+        if(!m || need[c] || model_cache[c].loadflag || m->type == TYPE_PLAYER) continue;
+        if(c < COMPAT_KEEPMAX && compat_keep[c]) continue;
+        if(compat_model_alive(m)) continue;
+        if(m->unload & 2) cache_model_sprites(m, 0);
+        free_model(m);
+        printf("\n");
+        n++;
+    }
+    free(need);
+    if(n) compat_shared_gc();
+    return n;
+}
+
+extern unsigned long long timer_ms_gettime64(void);
+
+/* compat-medicion: la primera vez que se carga st1, carga uno a uno todo lo que puede pedir la
+   fase (sus spawns + los 146 'load' del models.txt original), mide RAM y tiempo de cada modelo
+   (con los submodelos que arrastra) y lo descarga; los #import compartidos se quedan hasta el
+   final para contarlos una sola vez. La suma = lo que pediria st1 con todo cargado. */
+static const char *compat_orig_load[] = {
+    "dust", "dustb", "dustb2", "dustc", "blood", "bloodg", "bloodb", "flash", "flash0", "flash0b", "flash2",
+    "flash3", "flashu", "flashb", "flashc", "flashc2", "flashg", "flashe", "flashi", "cleare", "respawn",
+    "levelbg", "white", "white2", "black", "light", "camera", "lh", "wbb", "wbb2", "fire", "fires", "fires2",
+    "firesb", "angel", "chant", "mag", "spell", "wat", "watb", "watc", "watdie", "bosslow", "bosslow2",
+    "bosslow3", "mapp", "clrb", "quake", "quake2", "Arthur", "Arthur2", "Lancelot", "frog", "mouse", "girl",
+    "baby", "babytm", "dym", "dream", "prinend", "printxt", "prinz", "itemr", "itemrb", "itemrw", "key",
+    "keyf", "scr", "pot", "pot2", "potd", "chest", "chest2", "chest3", "chestd", "armour", "darm", "lance",
+    "knife", "torch", "torchb", "axe", "axe2", "cross", "crosss", "disk", "arrow", "arrow2", "saw", "shield",
+    "mbrc", "zhed", "vw", "wlnc", "wknf", "wtrc", "waxe", "wcrs", "wdsk", "warw", "wsaw", "wshd", "wmbr",
+    "ashd", "ashd2", "1up", "i200", "i500", "i1000", "i2000", "coin", "goldb", "star", "mgcU", "mgcH", "fdrg",
+    "fdrg2", "coff", "coffd", "zombie", "zhead", "franky", "glut", "lup", "frkshd", "aramer", "aarm",
+    "aramera", "aramera2", "ghoul", "ghost", "imp", "kosa", "crow", "crow2", "crwsht", "crwf", "medusa",
+    "mdshd", "mdshd2", "mds", "mds2", "mds2b", "mds3", NULL
+};
+/* compat-core: efectos, objetos y armas pequenos (<= 60 KB medidos en DC) que el juego original
+   tiene siempre cargados y que lanzan los scripts en cualquier fase. Se cargan al arrancar y no se
+   descargan nunca: asi no hay cargas sueltas a mitad de partida. */
+static const char *compat_core[] = {
+    "dustb", "dustb2", "dustc", "blood", "bloodg", "bloodb", "flash", "flash0", "flash0b", "flash2", "flash3",
+    "flashu", "flashb", "flashc", "flashc2", "flashg", "flashe", "flashi", "cleare", "respawn", "white",
+    "white2", "black", "light", "camera", "wbb", "wbb2", "fires", "fires2", "firesb", "chant", "spell", "wat",
+    "watb", "watc", "watdie", "bosslow2", "bosslow3", "quake", "quake2", "itemr", "itemrb", "keyf", "scr",
+    "pot", "pot2", "potd", "chestd", "lance", "knife", "torchb", "axe", "axe2", "cross", "crosss", "disk",
+    "arrow", "arrow2", "saw", "shield", "mbrc", "wlnc", "wknf", "wtrc", "waxe", "wcrs", "wdsk", "warw",
+    "wsaw", "wshd", "wmbr", "ashd", "i200", "i500", "i1000", "i2000", "coin", "star",
+    /* lo que sacan los scripts de Arthur en cada golpe (trozos de armadura) */
+    "aramera2", "aarm", "chsht2", NULL
+};
+static void compat_load_core(void)
+{
+    int i, idx, n = 0;
+    unsigned long long t0 = timer_ms_gettime64();
+    long m0 = mallinfo().uordblks;
+    for(i = 0; compat_core[i]; i++)
+    {
+        idx = get_cached_model_index((char *)compat_core[i]);
+        if(idx < 0 || model_cache[idx].model) continue;
+        load_cached_model(model_cache[idx].name, "nucleo", 0);
+        n++;
+    }
+    printf("Nucleo residente: %d modelos, %ld KB, %d ms\n", n, (long)(mallinfo().uordblks - m0) / 1024,
+           (int)(timer_ms_gettime64() - t0));
+}
+
+static int compat_measured = 0;
+static void compat_measure_level(void)
+{
+    char *before, *inlist;
+    int *list, nl = 0, nspawn, i, k, c, idx;
+    long d, total = 0, total_spawn = 0;
+    unsigned long long t0, tt = 0;
+    struct mallinfo a = mallinfo();
+    if(compat_measured || !level || !level->name || !strstr(level->name, "st1.txt")) return;
+    compat_measured = 1;
+    before = malloc(models_cached + 1);
+    inlist = calloc(models_cached + 1, 1);
+    list = malloc(sizeof(int) * (models_cached + 1));
+    if(!before || !inlist || !list) { free(before); free(inlist); free(list); return; }
+    for(i = 0; i < level->numspawns; i++)
+        for(k = 0; k < 3; k++)
+            if((idx = compat_spawn_model(i, k)) >= 0 && !inlist[idx]) { inlist[idx] = 1; list[nl++] = idx; }
+    nspawn = nl;
+    for(i = 0; compat_orig_load[i]; i++)
+        if((idx = get_cached_model_index((char *)compat_orig_load[i])) >= 0 && !inlist[idx]) { inlist[idx] = 1; list[nl++] = idx; }
+    printf("== MEDICION st1: %d modelos de sus spawns + %d del 'load' original (monton %d KB)\n",
+           nspawn, nl - nspawn, (int)(mallinfo().uordblks / 1024));
+    for(i = 0; i < nl; i++)
+    {
+        idx = list[i];
+        if(i == nspawn)
+        {
+            printf("== MEDICION subtotal spawns de st1: %ld KB\n", total / 1024);
+            total_spawn = total;
+        }
+        if(model_cache[idx].model)
+        {
+            printf("  MED %-12s ya residente\n", model_cache[idx].name);
+            continue;
+        }
+        for(c = 0; c < models_cached; c++) before[c] = model_cache[c].model != NULL;
+        a = mallinfo();
+        t0 = timer_ms_gettime64();
+        load_cached_model(model_cache[idx].name, "medicion", 3);
+        d = (long)mallinfo().uordblks - (long)a.uordblks;
+        t0 = timer_ms_gettime64() - t0;
+        total += d;
+        tt += t0;
+        printf("  MED %-12s %5ld KB %5d ms\n", model_cache[idx].name, d / 1024, (int)t0);
+        for(c = 0; c < models_cached; c++)
+        {
+            s_model *m = model_cache[c].model;
+            if(m && !before[c])
+            {
+                if(m->unload & 2) cache_model_sprites(m, 0);
+                free_model(m);
+                printf("\n");
+            }
+        }
+    }
+    if(nl == nspawn) total_spawn = total;
+    printf("== MEDICION TOTAL st1: spawns %ld KB + 'load' original %ld KB = %ld KB; tiempo de carga %d ms; base residente %d KB\n",
+           total_spawn / 1024, (total - total_spawn) / 1024, total / 1024, (int)tt, (int)(a.uordblks / 1024));
+    free(before); free(inlist); free(list);
+    compat_shared_gc();
+    printf("== MEDICION fin, monton %d KB\n", (int)(mallinfo().uordblks / 1024));
+}
+
+static void compat_segment_switch(int from)
+{
+    unsigned long long t0 = timer_ms_gettime64();
+    int n = 0, freed, b;
+    printf("== Cambio de tramo en el spawn %d de %d\n", from, level->numspawns);
+    freed = compat_free_unneeded(from, level->numspawns);       /* lo que ya no sale nunca */
+    b = compat_preload_from(from, &n);
+    if(b < level->numspawns)
+    {
+        freed += compat_free_unneeded(from, b);                 /* lo que no sale en este tramo */
+        b = compat_preload_from(b, &n);
+    }
+    if(b <= from) b = from + 1;                                 /* no quedarse atascado */
+    compat_seg_next = b;
+    printf("== Tramo: spawns %d-%d, liberados %d, cargados %d, libre %ld KB, %d ms\n",
+           from, b - 1, freed, n, compat_free_ram() / 1024, (int)(timer_ms_gettime64() - t0));
+}
+#endif
+
 void load_level(char *filename)
 {
     char *buf = NULL;
@@ -12240,7 +12831,13 @@ void load_level(char *filename)
     int exit_blocked = 0, exit_hole = 0;
     char maskPath[128] = {""};
 
+#ifdef DC
+    dc_frame_dump("antes de cargar nivel");
+#endif
     unload_level();
+#ifdef DC
+    dc_spr_invalidate();    /* la pantalla de carga no se mezcla con el ultimo cuadro del PVR */
+#endif
 
     printf("Level Loading:   '%s'\n", filename);
 
@@ -12248,6 +12845,22 @@ void load_level(char *filename)
 
     getRamStatus(BYTES);
 
+#ifdef DC
+    /* en DC las cargas de nivel duran segundos. GnD define 'loadingbg2' como BOTH (1), que la
+       4111 no pinta (compara bits de un enum): se quedaba en pantalla lo ultimo (el menu).
+       Aqui: pantalla en negro + solo la barra, puesta donde se vea (GnD la deja en y=1260). */
+    if(loadingbg[1].set == LS_TYPE_BOTH)
+    {
+        loadingbg[1].set = LS_TYPE_BAR;
+    }
+    if(loadingbg[1].set == LS_TYPE_BAR && loadingbg[1].bar_position.y > videomodes.vRes)
+    {
+        loadingbg[1].bar_position.x = 40;
+        loadingbg[1].bar_position.y = videomodes.vRes - 40;
+        loadingbg[1].bsize = videomodes.hRes - 80;
+    }
+    clearscreen(vscreen);
+#endif
     if(isLoadingScreenTypeBg(loadingbg[1].set))
     {
         if(custBkgrds)
@@ -12401,7 +13014,10 @@ void load_level(char *filename)
             tempmodel = findmodel(GET_ARG(1));
             if (!tempmodel)
             {
-                load_cached_model(GET_ARG(1), filename, GET_INT_ARG(2));
+                if(!compat_defer_models())
+                {
+                    load_cached_model(GET_ARG(1), filename, GET_INT_ARG(2));
+                }
             }
             else
             {
@@ -12987,6 +13603,14 @@ void load_level(char *filename)
             {
                 tempmodel = cached_model;
             }
+            else if(compat_defer_models() && get_cached_model_index(GET_ARG(1)) >= 0)
+            {
+                tempmodel = NULL;
+                next.index = get_cached_model_index(GET_ARG(1));
+                next.name = model_cache[next.index].name;
+                next.spawntype = 1;
+                crlf = 1;
+            }
             else
             {
                 tempmodel = load_cached_model(GET_ARG(1), filename, 0);
@@ -13104,6 +13728,12 @@ void load_level(char *filename)
             {
                 tempmodel = cached_model;
             }
+            else if(compat_defer_models() && get_cached_model_index(GET_ARG(1)) >= 0)
+            {
+                tempmodel = NULL;
+                next.itemindex = get_cached_model_index(GET_ARG(1));
+                next.item = model_cache[next.itemindex].name;
+            }
             else
             {
                 tempmodel = load_cached_model(GET_ARG(1), filename, 0);
@@ -13130,6 +13760,12 @@ void load_level(char *filename)
             if(cached_model)
             {
                 tempmodel = cached_model;
+            }
+            else if(compat_defer_models() && get_cached_model_index(GET_ARG(1)) >= 0)
+            {
+                tempmodel = NULL;
+                next.weaponindex = get_cached_model_index(GET_ARG(1));
+                next.weapon = model_cache[next.weaponindex].name;
             }
             else
             {
@@ -13264,6 +13900,12 @@ void load_level(char *filename)
                 bgl->gfx.screen = background;
                 bgl->size.x = background->width;
                 bgl->size.y = background->height;
+#ifdef DC
+                {
+                    void *compat_h = dc_layer_from_screen(background, 0);
+                    if(compat_h) bgl->gfx.handle = compat_h;
+                }
+#endif
                 level->background = bgl;
                 break;
             default:
@@ -13406,6 +14048,24 @@ void load_level(char *filename)
     {
         printf("\n");
     }
+#ifdef DC
+    /* compat-preload: precargar los modelos del nivel en el orden en que aparecen mientras
+       quepan (COMPAT_PRELOAD_KB, por defecto 9500 KB de monton): asi las lecturas de disco y la
+       compilacion de scripts pasan en la pantalla de carga y no en plena partida */
+    if(compat_defer_models())
+    {
+        int n = 0;
+        if(getenv("COMPAT_MEDIR"))      /* la medicion tarda ~1 min: solo bajo peticion */
+        {
+            compat_measure_level();
+        }
+        compat_in_levelload = 1;
+        compat_seg_next = compat_preload_from(0, &n);
+        compat_in_levelload = 0;
+        printf("Precargados %d modelos: primer tramo spawns 0-%d de %d (libre %ld KB)\n",
+               n, compat_seg_next - 1, level->numspawns, compat_free_ram() / 1024);
+    }
+#endif
     printf("Level Loaded:    '%s'\n", level->name);
     totalram = getSystemRam(BYTES);
     freeram = getFreeRam(BYTES);
@@ -13692,7 +14352,7 @@ void updatestatus()
         }
         else if(player[i].joining && player[i].name[0])
         {
-            model = findmodel(player[i].name);
+            model = compat_model_ondemand(player[i].name, -1);
             if((player[i].playkeys & FLAG_ANYBUTTON || skipselect[i][0]) && !freezeall && !nojoin)    // Can't join while animations are frozen
             {
                 player[i].lives = PLAYER_LIVES;            // to address new lives settings
@@ -13737,7 +14397,7 @@ void updatestatus()
             if(player[i].playkeys & FLAG_START)
             {
                 player[i].lives = 0;
-                model = skipselect[i][0] ? findmodel(skipselect[i]) : nextplayermodeln(NULL, i);
+                model = skipselect[i][0] ? compat_model_ondemand(skipselect[i], -1) : nextplayermodeln(NULL, i);
                 strncpy(player[i].name, model->name, MAX_NAME_LEN);
                 player[i].colourmap = (colourselect && (set->nosame & 2)) ? nextcolourmap(model, i - 1) : 0;
                 player[i].joining = 1;
@@ -13976,7 +14636,7 @@ void predrawstatus()
         }
         else if(player[i].joining && player[i].name[0])
         {
-            model = findmodel(player[i].name);
+            model = compat_model_ondemand(player[i].name, -1);
             font_printf(videomodes.shiftpos[i] + pnameJ[i][0], savedata.windowpos + pnameJ[i][1], pnameJ[i][6], 0, player[i].name);
             if(nojoin)
             {
@@ -15309,6 +15969,100 @@ void ent_copy_uninit(entity *ent, s_model *oldmodel)
 
 
 //if syncAnim is set, only change animation reference
+
+/* compat-ondemand: modelo por nombre o indice de cache; si no esta cargado y ya termino el
+   arranque, se carga ahora (se libera al acabar el nivel, salvo si es un jugador) */
+#define COMPAT_STAMPS 1024
+static u32 compat_stamp[COMPAT_STAMPS];
+static void compat_touch(s_model *m)
+{
+    if(m && m->index >= 0 && m->index < COMPAT_STAMPS) compat_stamp[m->index] = time + 1;
+}
+static void compat_evict_models(void)
+{
+#ifdef DC
+    struct mallinfo mi;
+    /* solo de emergencia (RAM de verdad a punto de acabarse): se quitan de uno en uno los modelos
+       usados hace mas tiempo hasta tener margen; nunca lo del tramo actual ni lo usado hace poco */
+    long lim = 1200L * 1024L, target = 2048L * 1024L;
+    int c, e, n = 0, used, best;
+    u32 beststamp;
+    s_model *m;
+    if(compat_free_ram() >= lim) return;
+    printf("== RAM casi agotada: desalojo de emergencia\n");
+    while(compat_free_ram() < target)
+    {
+        best = -1;
+        beststamp = 0xFFFFFFFF;
+        for(c = 0; c < models_cached; c++)
+        {
+            u32 st;
+            m = model_cache[c].model;
+            if(!m || model_cache[c].loadflag || m->type == TYPE_PLAYER || !(m->unload & 1)) continue;
+            if(c < COMPAT_KEEPMAX && compat_keep[c]) continue;
+            st = (c < COMPAT_STAMPS) ? compat_stamp[c] : 0;
+            if(st && st + GAME_SPEED * 5 > time + 1) continue;   /* usado en los ultimos 5 s */
+            if(st >= beststamp) continue;
+            if(compat_needed_now(c)) continue;
+            used = 0;
+            for(e = 0; e < ent_max && !used; e++)
+            {
+                entity *en = ent_list[e];
+                if(en && en->exists && (en->model == m || en->defaultmodel == m)) used = 1;
+            }
+            if(used) continue;
+            best = c;
+            beststamp = st;
+        }
+        if(best < 0) break;
+        m = model_cache[best].model;
+        if(m->unload & 2) cache_model_sprites(m, 0);
+        free_model(m);
+        printf("\n");
+        n++;
+    }
+    if(n)
+    {
+        compat_shared_gc();
+        mi = mallinfo();
+        printf("Desalojados %d modelos: monton en uso %d\n", n, (int)mi.uordblks);
+    }
+#endif
+}
+
+s_model *compat_model_ondemand(char *name, int index)
+{
+    s_model *m = NULL;
+    char *n;
+    if(index >= 0 && index < models_cached)
+    {
+        m = model_cache[index].model;
+    }
+    else if(name)
+    {
+        m = findmodel(name);
+    }
+    if(m || !startup_done)
+    {
+        compat_touch(m);
+        return m;
+    }
+    compat_evict_models();
+    n = (index >= 0 && index < models_cached) ? model_cache[index].name : name;
+    if(!n || get_cached_model_index(n) < 0)
+    {
+        return NULL;
+    }
+    printf("Carga bajo demanda: '%s'\n", n);
+    m = load_cached_model(n, "bajo demanda", 3);
+    compat_touch(m);
+    if(m && m->type == TYPE_PLAYER)
+    {
+        update_model_loadflag(m, 0);
+    }
+    return m;
+}
+
 void ent_set_model(entity *ent, char *modelname, int syncAnim)
 {
     s_model *m = NULL;
@@ -15317,7 +16071,7 @@ void ent_set_model(entity *ent, char *modelname, int syncAnim)
     {
         shutdown(1, "FATAL: tried to change model of invalid object");
     }
-    m = findmodel(modelname);
+    m = compat_model_ondemand(modelname, -1);
     if(m == NULL)
     {
         shutdown(1, "Model not found: '%s'", modelname);
@@ -15402,6 +16156,11 @@ entity *spawn(float x, float z, float a, int direction, char *name, int index, s
             model = findmodel(name);
         }
     }
+    if(!model && (index >= 0 || name))
+    {
+        model = compat_model_ondemand(name, index);   /* compat-ondemand */
+    }
+    compat_touch(model);    /* para el desalojo: este modelo se acaba de usar */
 
     // Be a bit more tolerant...
     if(model == NULL)
@@ -18868,6 +19627,10 @@ void set_model_ex(entity *ent, char *modelname, int index, s_model *newmodel, in
         {
             newmodel = findmodel(modelname);
         }
+    }
+    if(!newmodel && (index >= 0 || modelname))
+    {
+        newmodel = compat_model_ondemand(modelname, index);   /* compat-ondemand */
     }
     if(!newmodel)
     {
@@ -27105,6 +27868,13 @@ void update_scroller()
                 level->pos >= level->spawnpoints[current_spawn].at
              )
         {
+#ifdef DC
+            /* compat-segment: el siguiente enemigo no entro en el tramo precargado: un corte */
+            if(compat_defer_models() && current_spawn >= compat_seg_next)
+            {
+                compat_segment_switch(current_spawn);
+            }
+#endif
             if(level->spawnpoints[current_spawn].musicfade)
             {
                 musicfade[0] = (float)level->spawnpoints[current_spawn].musicfade;
@@ -27759,6 +28529,9 @@ void draw_scrolled_bg()
     int width, height;
 
     compat_neon_used = 0; /* compat-2397 neon */
+#ifdef DC
+    dc_layers_set_neon(compat_neon_count);
+#endif
 
     int vpx, vpy, vpw, vph;
 
@@ -27870,6 +28643,14 @@ void draw_scrolled_bg()
         for(m = z; j < layer->drawmethod.yrepeat && m < vph; m += height, j++, screenmethod.yrepeat++);
         for(l = x; i < layer->drawmethod.xrepeat && l < vpw + (screenmethod.water.watermode == 3 ? 0 : screenmethod.water.amplitude * 2); l += width, i++, screenmethod.xrepeat++);
 
+#ifdef DC
+        if(dc_layer_is(layer->gfx.handle))
+        {
+            dc_layer_queue(layer->gfx.handle, x + vpx, z + vpy, layer->z, screenmethod.xrepeat, screenmethod.yrepeat,
+                           screenmethod.xspan, screenmethod.yspan, screenmethod.alpha, layer->neon, vpx, vpy, vpw, vph);
+            continue;
+        }
+#endif
         if(layer->gfx.screen->magic == screen_magic)
         {
             spriteq_add_screen(x + vpx, z + vpy, layer->z, layer->gfx.screen, &screenmethod, index);
@@ -28031,8 +28812,14 @@ void draw_textobjs()
 }
 
 
+#ifdef DC
+extern void dc_prof_mark(int slot);   /* dc/video.c: tiempo por fase para el contador */
+#endif
 void update(int ingame, int usevwait)
 {
+#ifdef DC
+    dc_prof_mark(0);
+#endif
     getinterval();
     inputrefresh();
 
@@ -28114,7 +28901,17 @@ void update(int ingame, int usevwait)
 
     /************ gfx queueing ************/
 
+#ifdef DC
+    /* todo el cuadro va al PVR: la pantalla de software solo queda para lo que se dibuje
+       directamente encima (textos de depuracion...), con el color clave como transparente */
+    if(!pause)
+    {
+        dc_layers_frame_begin();    /* en pausa se conservan las capas del ultimo cuadro */
+    }
+    dc_fill_screen_key(vscreen);
+#else
     clearscreen(vscreen);
+#endif
 
     if(ingame == 1 && !pause)
     {
@@ -28168,7 +28965,21 @@ void update(int ingame, int usevwait)
 
     /********** update screen **************/
 
+#ifdef DC
+    dc_prof_mark(1);
+    {
+        extern s_screen *dc_capture_screen;
+        dc_spr_begin_frame();
+        dc_capture_screen = vscreen;
+        dc_spr_capture = 1;
+        spriteq_draw(vscreen, 0, MIN_INT, MAX_INT, 0, 0);
+        dc_spr_capture = 0;
+        dc_spr_end_frame();
+    }
+    dc_prof_mark(2);
+#else
     spriteq_draw(vscreen, 0, MIN_INT, MAX_INT, 0, 0); // notice, always draw sprites at the very end of other methods
+#endif
 
     if(pause != 2 && !noscreenshot && (bothnewkeys & FLAG_SCREENSHOT))
     {
@@ -28202,8 +29013,14 @@ void update(int ingame, int usevwait)
     video_copy_screen(vscreen);
     spriteq_clear();
 
+#ifdef DC
+    dc_prof_mark(3);
+#endif
     check_music();
     sound_update_music();
+#ifdef DC
+    dc_prof_mark(4);
+#endif
 }
 
 
@@ -28217,7 +29034,10 @@ void update(int ingame, int usevwait)
  * error. */
 int set_color_correction(int gm, int br)
 {
-#if WII
+#if DC
+    dc_set_color_correction(gm, br);
+    return 1;
+#elif WII
     vga_set_color_correction(gm, br);
     return 1;
 #elif ANDROID
@@ -28481,8 +29301,26 @@ void shutdown(int status, char *msg, ...)
 
 
     getRamStatus(BYTES);
+#ifdef DC
+    if(status)
+    {
+        /* DC: no liberar nada (algo revienta al liberar y reinicia); listar modelos y parar */
+        int compat_i, compat_n = 0;
+        printf("\nModelos cargados:\n");
+        for(compat_i = 0; compat_i < models_cached; compat_i++)
+        {
+            if(model_cache[compat_i].model)
+            {
+                printf(" %s(%d)", model_cache[compat_i].name, model_cache[compat_i].loadflag);
+                compat_n++;
+            }
+        }
+        printf("\nTotal: %d de %d\n", compat_n, models_cached);
+        borExit(0);
+    }
+#endif
     savesettings();
-    
+
 		enginecreditsScreen = 1;		//entry point for the engine credits screen.
 		
     if(status != 2)
@@ -28731,10 +29569,17 @@ void guistartup()
 }
 #endif
 
+#if DC
+#include <malloc.h>
+#define DCSTAGE(t) do { struct mallinfo _m = mallinfo(); printf("DCSTAGE %-26s en uso %8d  libre dentro %8d\n", t, _m.uordblks, _m.fordblks); } while(0)
+#else
+#define DCSTAGE(t) do { } while(0)
+#endif
 void startup()
 {
     int i;
 
+    DCSTAGE("antes del pak");
     printf("FileCaching System Init......\t");
     if(pak_init())
     {
@@ -28744,6 +29589,7 @@ void startup()
     {
         printf("Disabled\n");
     }
+    DCSTAGE("tras pak");
 
 #if PSP
     if(savedata.pspcpuspeed < 0)
@@ -28772,6 +29618,7 @@ void startup()
     loadHighScoreFile();
     clearSavedGame();
 
+    DCSTAGE("antes de video");
     init_videomodes(1);
     if(!video_set_mode(videomodes))
     {
@@ -28783,6 +29630,7 @@ void startup()
         standard_palette(1);
     }
 
+    DCSTAGE("tras video");
     printf("Loading menu.txt.............\t");
     load_menu_txt();
     printf("Done!\n");
@@ -28791,6 +29639,7 @@ void startup()
     load_all_fonts();
     printf("Done!\n");
 
+    DCSTAGE("tras menu y fuentes");
     printf("Timer init...................\t");
     borTimerInit();
     printf("Done!\n");
@@ -28806,6 +29655,9 @@ void startup()
         {
             printf("\n");
         }
+#ifdef DC
+        savedata.soundrate = 22050;     /* aunque la configuracion guardada diga otra cosa */
+#endif
         if(!sound_start_playback(savedata.soundbits, savedata.soundrate))
         {
             printf("Warning: can't play sound at %u Hz!\n", savedata.soundrate);
@@ -28818,10 +29670,12 @@ void startup()
         shutdown(1, "Unable to Initialize Sound.\n");
     }
 
+    DCSTAGE("tras sonido");
     printf("Loading sprites..............\t");
     load_special_sprites();
     printf("Done!\n");
 
+    DCSTAGE("tras sprites especiales");
     printf("Loading level order..........\t");
     load_levelorder();
     printf("Done!\n");
@@ -28834,13 +29688,23 @@ void startup()
     load_script_setting();
     printf("Done!\n");
 
+    DCSTAGE("antes de scripts");
     printf("Loading scripts..............\t");
     load_scripts();
     printf("Done!\n");
 
+    DCSTAGE("tras scripts");
     printf("Loading models...............\n\n");
     load_models();
+#ifdef DC
+    compat_load_core();
+    {
+        extern void compat_script_census(const char *where);
+        compat_script_census("tras el arranque");
+    }
+#endif
 
+    DCSTAGE("tras modelos");
     printf("Object engine init...........\t");
     if(!alloc_ents())
     {
@@ -28848,6 +29712,7 @@ void startup()
     }
     printf("Done!\n");
 
+    DCSTAGE("tras entidades");
     printf("Input init...................\t");
     control_init(savedata.usejoy);
     apply_controls();
@@ -28860,10 +29725,13 @@ void startup()
 #endif
 
     printf("Create blending tables.......\t");
+#ifndef DC
+    /* DC: las mezclas las hace el PVR; las de software (pocas) se calculan sin tablas: 384 KB menos */
     if(pixelformat == PIXEL_x8)
     {
         create_blend_tables_x8(blendtables);
     }
+#endif
 
     for(i = 0; i < MAX_PAL_SIZE / 4; i++)
     {
@@ -28876,11 +29744,15 @@ void startup()
         savedata.logo = 0;
     }
 
+    DCSTAGE("tras tablas de mezcla");
     printf("Save settings so far........\t");
     savesettings();
     printf("Done!\n");
 
     startup_done = 1;
+#ifdef DC
+    compat_prep_bench();
+#endif
 
     printf("\n\n");
 

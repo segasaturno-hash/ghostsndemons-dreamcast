@@ -50,6 +50,9 @@ typedef struct Interpreter
     BOOL bCallCompleted;
     BOOL bMainCompleted;
     BOOL bReset; // 2011/11/13 UT: prevent nested call which is not supported by the script interpreter
+    void **compat_imports;      // compat: ImportNodes usados (con referencia), para poder liberar la cache
+    int compat_nimports;
+    void *compat_slab;          // compat: bloque unico con todas las instrucciones compiladas
 } Interpreter;
 
 void Interpreter_Init(Interpreter *pinterpreter, LPCSTR name, List *pflist);

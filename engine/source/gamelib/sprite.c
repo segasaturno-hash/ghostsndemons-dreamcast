@@ -682,6 +682,40 @@ void putsprite(int x, int y, s_sprite *sprite, s_screen *screen, s_drawmethod *d
 
 
 
+#ifdef DC
+#define COMPAT_PAL_MAX 512
+static unsigned char *compat_pal[COMPAT_PAL_MAX];
+static unsigned compat_pal_hash[COMPAT_PAL_MAX];
+static int compat_npal = 0;
+int compat_shared_palettes(void)
+{
+    return compat_npal;
+}
+static unsigned char *compat_shared_palette(unsigned char *pal, int pb)
+{
+    unsigned h = 2166136261u;
+    int i;
+    for(i = 0; i < pb; i++)
+    {
+        h = (h ^ pal[i]) * 16777619u;
+    }
+    for(i = 0; i < compat_npal; i++)
+    {
+        if(compat_pal_hash[i] == h && memcmp(compat_pal[i], pal, pb) == 0)
+        {
+            return compat_pal[i];
+        }
+    }
+    if(compat_npal >= COMPAT_PAL_MAX || !(compat_pal[compat_npal] = malloc(pb)))
+    {
+        return NULL;
+    }
+    memcpy(compat_pal[compat_npal], pal, pb);
+    compat_pal_hash[compat_npal] = h;
+    return compat_pal[compat_npal++];
+}
+#endif
+
 /////////////////////////////////////////////////////////////////////////////
 //
 // NULL for dest means do not actually encode
@@ -802,6 +836,21 @@ unsigned encodesprite(
         }
     }
 
+#ifdef DC
+    /* DC: las paletas iguales se guardan una sola vez (en 32 bits cada sprite llevaba 1 KB de paleta) */
+    if(bitmap->palette)
+    {
+        unsigned char *shared = compat_shared_palette(bitmap->palette, pb);
+        if(shared)
+        {
+            if(dest)
+            {
+                dest->palette = shared;
+            }
+            return ((size_t)data) - ((size_t)dest) + ANYNUMBER;
+        }
+    }
+#endif
     if(!bitmap->palette)
     {
         pb = extrab = 0;

@@ -34,7 +34,9 @@ unsigned readmsb32(const unsigned char *src)
 
 void borExit(int reset)
 {
-	arch_reboot();
+	/* no reiniciar: dejar la consola serie a la vista para leer el log */
+	printf("\n[DC] motor detenido (no se reinicia)\n");
+	for(;;) thd_sleep(1000);
 }
 
 /////////////////////////////////////////////////////////////////////////////

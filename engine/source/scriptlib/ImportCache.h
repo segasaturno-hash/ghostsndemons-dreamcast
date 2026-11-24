@@ -16,6 +16,11 @@ void ImportCache_Init();
 ImportNode *ImportCache_ImportFile(const char *path);
 void ImportCache_Clear();
 Instruction **ImportList_GetFunctionPointer(List *list, const char *name);
+/* compat: referencias para liberar los #import que ya no usa ningun script */
+void ImportNode_AddRef(ImportNode *node);
+void ImportNode_Release(ImportNode *node);
+int ImportCache_GC(void);
+int ImportCache_Count(void);
 
 #endif
 

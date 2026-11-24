@@ -1,0 +1,1499 @@
+/*
+ * Dreamcast: la cola de sprites del motor (spriteq) se dibuja con el PVR (ver dcsprites.h).
+ */
+#include <kos.h>
+#include <malloc.h>
+#include <math.h>
+#include <dc/pvr.h>
+#include "openbor.h"
+#include "dclayers.h"
+#include "dcsprites.h"
+
+#ifndef M_PI
+#define M_PI 3.14159265358979f
+#endif
+
+extern s_videomodes videomodes;
+int dc_spr_capture = 0;
+int dc_overlay_dirty = 1;
+
+/* ------------------------------------------------------------------ cache de texturas */
+
+#define CACHE_SIZE  1024            /* entradas (potencia de 2) */
+#define VRAM_KEEP   (192 * 1024)    /* VRAM que no tocamos nunca */
+
+typedef struct tex_entry
+{
+    const void *key;                /* sprite o pantalla */
+    const void *pal;                /* paleta usada (NULL = silueta blanca) */
+    unsigned sig;                   /* firma del contenido (por si se reutiliza el puntero) */
+    pvr_ptr_t tex;
+    int tw, th, w, h;
+    int bytes;
+    unsigned last;                  /* ultimo cuadro en que se uso */
+    int used;
+    int fmt, half;                  /* sprites nativos: 0 ARGB1555, 1 PAL4, 2 PAL8, 3 VQ; mitad = dibujar a x2 */
+    float u0, v0;                   /* origen en la pagina */
+} tex_entry;
+
+static tex_entry cache[CACHE_SIZE];
+static int cache_bytes = 0, cache_count = 0;
+static unsigned frame_no = 1;
+
+/* contadores del cuadro (se vuelcan al pausar o al cargar un nivel, nunca durante la accion) */
+typedef struct
+{
+    unsigned nat, conv, conv_us, conv_kb, scr_conv, scr_us, fb_nomap, fb_fill8, fb_over, writes, wait_us, entries;
+} frame_ctr;
+static frame_ctr fc;
+static int warned = 0;
+
+static int pow2(int v)
+{
+    int p = 8;
+    while(p < v) p <<= 1;
+    return p;
+}
+
+static void pool_free(pvr_ptr_t p);
+static void entry_free(tex_entry *e)
+{
+    if(e->used && e->tex) pool_free(e->tex);
+    cache_bytes -= e->used ? e->bytes : 0;
+    if(e->used) cache_count--;
+    memset(e, 0, sizeof(*e));
+    e->key = (const void *)1;       /* lapida: la cadena de la tabla sigue */
+}
+
+void dc_spr_flush_cache(void)
+{
+    int i;
+    for(i = 0; i < CACHE_SIZE; i++)
+        if(cache[i].used) entry_free(&cache[i]);
+    memset(cache, 0, sizeof(cache));
+    dc_spr_invalidate();
+}
+
+/* libera la textura menos usada que no se haya usado en este cuadro; 0 si no hay */
+static int evict_one(void)
+{
+    int i, best = -1;
+    for(i = 0; i < CACHE_SIZE; i++)
+    {
+        if(!cache[i].used || cache[i].last == frame_no) continue;
+        if(best < 0 || cache[i].last < cache[best].last) best = i;
+    }
+    if(best < 0) return 0;
+    entry_free(&cache[best]);
+    return 1;
+}
+
+/* VRAM de sprites: un bloque fijo de 1 MB repartido con un buddy (las texturas son potencias de 2),
+   sin pedir y soltar al gestor de KOS (se fragmentaba y fallaba con "out of PVR memory") */
+#define POOL_ORDER  20                  /* 1 MB */
+#define MIN_ORDER   8                   /* bloques de 256 bytes como minimo */
+#define NORDERS     (POOL_ORDER - MIN_ORDER + 1)
+#define NBLOCKS     (1 << (POOL_ORDER - MIN_ORDER))
+static unsigned char *pool = NULL;
+/* bit libre por orden: en el orden o, el bit (idx >> o) indica que el bloque idx (en unidades de
+   256 bytes, multiplo de 2^o) esta libre */
+static unsigned int fbits[NORDERS][NBLOCKS / 32];
+static unsigned char blkorder[NBLOCKS]; /* orden+1 si el bloque empieza ahi y esta ocupado */
+
+#define FB_TEST(o, i) (fbits[o][((i) >> (o)) >> 5] & (1u << ((((i) >> (o))) & 31)))
+#define FB_SET(o, i)  (fbits[o][((i) >> (o)) >> 5] |= (1u << ((((i) >> (o))) & 31)))
+#define FB_CLR(o, i)  (fbits[o][((i) >> (o)) >> 5] &= ~(1u << ((((i) >> (o))) & 31)))
+
+static void pool_init(void)
+{
+    if(pool) return;
+    pool = (unsigned char *)pvr_mem_malloc(1 << POOL_ORDER);
+    if(!pool) { printf("[dcsprites] sin VRAM para la cache de sprites\n"); return; }
+    memset(fbits, 0, sizeof(fbits));
+    memset(blkorder, 0, sizeof(blkorder));
+    FB_SET(NORDERS - 1, 0);
+}
+
+/* primer bloque libre del orden o, o -1 */
+static int find_free(int o)
+{
+    int w, words = ((NBLOCKS >> o) + 31) >> 5;
+    for(w = 0; w < words; w++)
+    {
+        unsigned int v = fbits[o][w];
+        if(v)
+        {
+            int b = 0;
+            while(!(v & 1)) { v >>= 1; b++; }
+            return ((w << 5) + b) << o;
+        }
+    }
+    return -1;
+}
+
+static pvr_ptr_t pool_alloc_try(int bytes)
+{
+    int o = 0, k, idx = -1;
+    while((1 << (o + MIN_ORDER)) < bytes) o++;
+    if(o >= NORDERS) return NULL;
+    for(k = o; k < NORDERS; k++)
+        if((idx = find_free(k)) >= 0) break;
+    if(k >= NORDERS) return NULL;
+    FB_CLR(k, idx);
+    while(k > o)                        /* partir: la mitad alta queda libre */
+    {
+        k--;
+        FB_SET(k, idx + (1 << k));
+    }
+    blkorder[idx] = (unsigned char)(o + 1);
+    return (pvr_ptr_t)(pool + ((size_t)idx << MIN_ORDER));
+}
+
+static void pool_free(pvr_ptr_t p)
+{
+    int idx, o, buddy;
+    if(!pool || !p) return;
+    idx = (int)(((unsigned char *)p - pool) >> MIN_ORDER);
+    if(idx < 0 || idx >= NBLOCKS || !blkorder[idx]) return;
+    o = blkorder[idx] - 1;
+    blkorder[idx] = 0;
+    while(o < NORDERS - 1)              /* juntar con su pareja si esta libre */
+    {
+        buddy = idx ^ (1 << o);
+        if(!FB_TEST(o, buddy)) break;
+        FB_CLR(o, buddy);
+        idx &= ~(1 << o);
+        o++;
+    }
+    FB_SET(o, idx);
+}
+
+static pvr_ptr_t vram_alloc(int bytes)
+{
+    pvr_ptr_t p;
+    pool_init();
+    if(!pool) return NULL;
+    for(;;)
+    {
+        p = pool_alloc_try(bytes);
+        if(p) return p;
+        if(!evict_one()) return NULL;
+    }
+}
+
+static unsigned hash_key(const void *k, const void *p)
+{
+    unsigned h = (unsigned)(size_t)k * 2654435761u ^ (unsigned)(size_t)p * 40503u;
+    return (h >> 7) & (CACHE_SIZE - 1);
+}
+
+static tex_entry *find_entry(const void *k, const void *p, unsigned sig, int *slot_out)
+{
+    int i, s = hash_key(k, p), free_slot = -1;
+    for(i = 0; i < CACHE_SIZE; i++)
+    {
+        tex_entry *e = &cache[(s + i) & (CACHE_SIZE - 1)];
+        if(!e->used)
+        {
+            if(free_slot < 0) free_slot = (s + i) & (CACHE_SIZE - 1);
+            if(!e->key) break;      /* hueco nunca usado: fin de la cadena */
+            continue;
+        }
+        if(e->key == k && e->pal == p)
+        {
+            if(e->sig == sig) return e;
+            entry_free(e);          /* mismo puntero, otro contenido */
+            if(free_slot < 0) free_slot = (s + i) & (CACHE_SIZE - 1);
+            break;
+        }
+    }
+    *slot_out = free_slot;
+    return NULL;
+}
+
+static unsigned short c32_to_1555(unsigned c)
+{
+    return (unsigned short)(0x8000 | ((c & 0xF8) << 7) | ((c >> 6) & 0x03E0) | ((c >> 19) & 0x1F));
+}
+
+static unsigned short convbuf_small[64 * 1024] __attribute__((aligned(32)));
+
+static unsigned short *conv_buffer(int n)
+{
+    if(n <= (int)(sizeof(convbuf_small) / 2)) return convbuf_small;
+    return memalign(32, n * 2);
+}
+
+static void conv_done(unsigned short *b)
+{
+    if(b != convbuf_small) free(b);
+}
+
+static unsigned sprite_sig(s_sprite *s)
+{
+    unsigned h = (unsigned)s->width * 31u + (unsigned)s->height * 131u + (unsigned)s->centerx * 7u + (unsigned)s->centery;
+    const unsigned char *d = (const unsigned char *)s->data;
+    int i, n = s->height > 0 ? 16 : 0;
+    for(i = 0; i < n; i++) h = h * 33u + d[i];
+    return h;
+}
+
+/* textura de un sprite RLE con una paleta (fill: silueta blanca para colorear con el vertice) */
+#define FILL_KEY ((const unsigned *)2)
+static tex_entry *sprite_texture(s_sprite *s, const unsigned *pal, int fill)
+{
+    int slot, w = s->width, h = s->height, tw, th, y;
+    unsigned sig;
+    uint64 t0;
+    tex_entry *e;
+    unsigned short *buf, pal16[256];
+    const void *pk = fill ? (const void *)FILL_KEY : (const void *)pal;
+    if(w <= 0 || h <= 0 || w > 1024 || h > 1024) return NULL;
+    sig = sprite_sig(s);
+    e = find_entry(s, pk, sig, &slot);
+    if(e)
+    {
+        e->last = frame_no;
+        return e;
+    }
+    if(slot < 0) { evict_one(); find_entry(s, pk, sig, &slot); if(slot < 0) return NULL; }
+    t0 = timer_us_gettime64();
+    tw = pow2(w);
+    th = pow2(h);
+    if(tw < 16) tw = 16;           /* fila de 32 bytes para la subida por SQ */
+    for(y = 0; y < 256; y++) pal16[y] = fill ? 0xFFFF : (pal ? c32_to_1555(pal[y]) : (unsigned short)(0x8000 | (y >> 3) * 0x421));
+    pal16[0] = 0;
+    buf = conv_buffer(tw * h);
+    if(!buf) return NULL;
+    memset(buf, 0, tw * h * 2);
+    {
+        int *linetab = (int *)s->data;
+        for(y = 0; y < h; y++)
+        {
+            unsigned char *data = ((unsigned char *)(linetab + y)) + linetab[y];
+            unsigned short *d = buf + y * tw;
+            int x = 0;
+            for(;;)
+            {
+                int clear = *data++, vis;
+                if(clear == 0xFF) break;
+                x += clear;
+                vis = *data++;
+                while(vis-- > 0 && x < w)
+                {
+                    d[x++] = pal16[*data++];
+                }
+                if(vis > 0) data += vis;
+            }
+        }
+    }
+    e = &cache[slot];
+    e->tex = vram_alloc(tw * th * 2);
+    if(!e->tex)
+    {
+        conv_done(buf);
+        memset(e, 0, sizeof(*e));
+        if(!warned) { printf("[dcsprites] VRAM llena para sprites\n"); warned = 1; }
+        return NULL;
+    }
+    pvr_txr_load(buf, e->tex, tw * h * 2);
+    conv_done(buf);
+    e->key = s; e->pal = pk; e->sig = sig;
+    e->tw = tw; e->th = th; e->w = w; e->h = h;
+    e->bytes = tw * th * 2; e->last = frame_no; e->used = 1;
+    cache_bytes += e->bytes; cache_count++;
+    fc.conv++;
+    fc.conv_us += (unsigned)(timer_us_gettime64() - t0);
+    fc.conv_kb += (tw * h * 2) / 1024;
+    return e;
+}
+
+/* ------------------------------------------------------------------ prototipo: sprites nativos del PVR
+   Preparados en PC (tools/preptex.py) en el formato final: ARGB1555, PAL4, PAL8 o VQ por paginas, a tamano
+   completo o a la mitad (arte duplicado 2x; se dibuja a x2 con el mismo tamano, pivote y recorte).
+   La consola solo lee, sube a VRAM y dibuja. 'data/dcprep.txt': modo formato mitad filtro / pal / imagenes.
+   modo 0: solo ruta antigua; 1: subida en el primer dibujado; 2: subida al cargar.
+   Al cargar se reconstruye la textura preparada a tamano completo y se compara con la conversion antigua. */
+#define PREP_MAX 32
+#define PREP_BANK8 3                    /* PAL8: entradas 768..1023 (dclayers usa los bancos 0..2) */
+#define PREP_BANK4 48                   /* PAL4: entradas 768..783 */
+typedef struct
+{
+    const void *spr;
+    unsigned sig;
+    char name[40];
+    int fmt, half, w, h, tw, th, bytes, u0, v0;
+    unsigned short col[256];            /* color por indice original (0x7FFF = no se usa) */
+    unsigned char *ram;                 /* datos preparados aun en RAM */
+    tex_entry te;
+    const void *okpal, *badpal;
+    int verify, diffs, alpha_diffs;
+    unsigned read_us, conv_us, upload_us, first_us, first_frame, fallbacks, vram_real;
+} prep_t;
+static prep_t preps[PREP_MAX];
+static int nprep = 0;
+int dc_prep_mode = -1, dc_prep_fmt = 0, dc_prep_half = 0, dc_prep_point = 0;
+char dc_prep_pal[128];
+char dc_prep_imgs[PREP_MAX][96];
+int dc_prep_nimgs = 0;
+int dc_prep_force_old = 0;              /* banco de pruebas: dibujar por la ruta antigua */
+static unsigned short prep_hwpal[256];
+/* pagina VQ compartida */
+static unsigned char *page_ram = NULL;
+static pvr_ptr_t page_tex = NULL;
+static int page_n = 0, page_bytes = 0;
+static unsigned page_read_us = 0, page_upload_us = 0, page_vram_real = 0;
+
+static int prep_morton(int x, int y)
+{
+    int v = 0, i;
+    for(i = 0; i < 11; i++) v |= ((y >> i) & 1) << (2 * i) | ((x >> i) & 1) << (2 * i + 1);
+    return v;
+}
+static int prep_twidx(int x, int y, int w, int h)
+{
+    if(w > h) return (x / h) * h * h + prep_morton(x % h, y);
+    if(h > w) return (y / w) * w * w + prep_morton(x, y % w);
+    return prep_morton(x, y);
+}
+
+void dc_prep_config(void)
+{
+    char buf[4096], *p, *e;
+    int h, n;
+    if(dc_prep_mode >= 0) return;
+    dc_prep_mode = 0;
+    h = openpackfile("data/dcprep.txt", packfile);
+    if(h < 0) { dc_prep_mode = -2; return; }
+    n = readpackfile(h, buf, sizeof(buf) - 1);
+    closepackfile(h);
+    if(n <= 0) { dc_prep_mode = -2; return; }
+    buf[n] = 0;
+    sscanf(buf, "%d %d %d %d", &dc_prep_mode, &dc_prep_fmt, &dc_prep_half, &dc_prep_point);
+    p = strchr(buf, '\n');
+    while(p && *p)
+    {
+        while(*p == '\n' || *p == '\r') p++;
+        e = p + strcspn(p, "\r\n");
+        if(e > p)
+        {
+            if(!strncmp(p, "pal ", 4)) snprintf(dc_prep_pal, sizeof(dc_prep_pal), "%.*s", (int)(e - p - 4), p + 4);
+            else if(dc_prep_nimgs < PREP_MAX) snprintf(dc_prep_imgs[dc_prep_nimgs++], 96, "%.*s", (int)(e - p), p);
+        }
+        p = e;
+    }
+    printf("[prep] modo %d formato %d mitad %d filtro %s, %d imagenes, paleta %s\n", dc_prep_mode, dc_prep_fmt,
+           dc_prep_half, dc_prep_point ? "punto" : "bilineal", dc_prep_nimgs, dc_prep_pal);
+}
+
+static pvr_ptr_t prep_alloc(int bytes, unsigned *real)
+{
+    unsigned a = pvr_mem_available();
+    pvr_ptr_t p = pvr_mem_malloc(bytes);
+    *real = a - pvr_mem_available();
+    return p;
+}
+
+static void page_upload(void)
+{
+    uint64 t0;
+    if(page_tex || !page_ram) return;
+    t0 = timer_us_gettime64();
+    page_tex = prep_alloc(page_bytes, &page_vram_real);
+    if(page_tex) pvr_txr_load(page_ram, page_tex, page_bytes);
+    page_upload_us = (unsigned)(timer_us_gettime64() - t0);
+}
+
+static void page_load(void)
+{
+    unsigned char hdr[12];
+    int h;
+    uint64 t0 = timer_us_gettime64();
+    if(page_ram || page_tex) return;
+    h = openpackfile("data/dcprep/page0.dcv", packfile);
+    if(h < 0) return;
+    if(readpackfile(h, hdr, 12) == 12 && !memcmp(hdr, "DCV1", 4))
+    {
+        page_n = hdr[4] | hdr[5] << 8;
+        page_bytes = hdr[8] | hdr[9] << 8 | hdr[10] << 16 | hdr[11] << 24;
+        page_ram = memalign(32, page_bytes);
+        if(page_ram && readpackfile(h, page_ram, page_bytes) != page_bytes) { free(page_ram); page_ram = NULL; }
+    }
+    closepackfile(h);
+    page_read_us = (unsigned)(timer_us_gettime64() - t0);
+}
+
+static void prep_upload(prep_t *p)
+{
+    uint64 t0 = timer_us_gettime64();
+    if(p->fmt == 3)
+    {
+        page_upload();
+        p->te.tex = page_tex;
+    }
+    else
+    {
+        /* ARGB1555 no entrelazada: se suben h filas pero la textura ocupa th (como la ruta antigua) */
+        p->te.tex = prep_alloc(p->fmt == 0 ? p->tw * p->th * 2 : p->bytes, &p->vram_real);
+        if(p->te.tex) pvr_txr_load(p->ram, p->te.tex, p->bytes);
+        free(p->ram);
+        p->ram = NULL;
+    }
+    p->upload_us = (unsigned)(timer_us_gettime64() - t0);
+    if(!p->te.tex) return;
+    p->te.tw = p->tw; p->te.th = p->th; p->te.w = p->w; p->te.h = p->h;
+    p->te.bytes = p->bytes; p->te.used = 1; p->te.key = p->spr;
+    p->te.fmt = p->fmt; p->te.half = p->half;
+    p->te.u0 = (float)p->u0 / p->tw; p->te.v0 = (float)p->v0 / p->th;
+}
+
+/* texel preparado (x, y a la resolucion guardada) como ARGB1555, solo para verificar */
+static unsigned short prep_texel(prep_t *p, int x, int y)
+{
+    int n;
+    switch(p->fmt)
+    {
+    case 0: return ((unsigned short *)p->ram)[y * p->tw + x];
+    case 1: n = prep_twidx(x, y, p->tw, p->th); return prep_hwpal[(p->ram[n >> 1] >> (4 * (n & 1))) & 15];
+    case 2: return prep_hwpal[p->ram[prep_twidx(x, y, p->tw, p->th)]];
+    default:
+        {
+            int X = p->u0 + x, Y = p->v0 + y;
+            int ci = page_ram[2048 + prep_morton(X >> 1, Y >> 1)];
+            return ((unsigned short *)page_ram)[ci * 4 + ((X & 1) << 1) + (Y & 1)];
+        }
+    }
+}
+
+void dc_prep_attach(const char *filename, s_sprite *s, int clipl, int clipt, int srcw, int srch)
+{
+    char name[160];
+    unsigned char hdr[30];
+    int h, i, x, y;
+    prep_t *p;
+    uint64 t0;
+    dc_prep_config();
+    if(dc_prep_mode < 0 || nprep >= PREP_MAX || !s || s->width <= 0) return;
+    snprintf(name, sizeof(name), "%s.dct", filename);
+    t0 = timer_us_gettime64();
+    h = openpackfile(name, packfile);
+    if(h < 0) return;
+    p = &preps[nprep];
+    memset(p, 0, sizeof(*p));
+    if(readpackfile(h, hdr, 30) != 30 || memcmp(hdr, "DCT2", 4)) { closepackfile(h); return; }
+    p->fmt = hdr[4] & 15; p->half = (hdr[4] & 0x10) != 0;
+    p->w = hdr[6] | hdr[7] << 8; p->h = hdr[8] | hdr[9] << 8;
+    p->tw = hdr[10] | hdr[11] << 8; p->th = hdr[12] | hdr[13] << 8;
+    p->bytes = hdr[22] | hdr[23] << 8 | hdr[24] << 16 | hdr[25] << 24;
+    p->u0 = hdr[26] | hdr[27] << 8; p->v0 = hdr[28] | hdr[29] << 8;
+    readpackfile(h, p->col, 512);
+    readpackfile(h, prep_hwpal, 512);
+    if(p->bytes)
+    {
+        p->ram = memalign(32, p->bytes);
+        if(!p->ram || readpackfile(h, p->ram, p->bytes) != p->bytes) { closepackfile(h); free(p->ram); return; }
+    }
+    closepackfile(h);
+    p->read_us = (unsigned)(timer_us_gettime64() - t0);
+    if(p->fmt == 3)
+    {
+        page_load();
+        if(!page_ram && !page_tex) return;
+        p->bytes = page_bytes;
+    }
+    if(p->fmt == 1 || p->fmt == 2)          /* paleta del banco reservado (una vez) */
+    {
+        int base = p->fmt == 2 ? PREP_BANK8 * 256 : PREP_BANK4 * 16, n = p->fmt == 2 ? 256 : 16;
+        for(i = 0; i < n; i++) pvr_set_pal_entry(base + i, prep_hwpal[i]);
+    }
+    p->spr = s;
+    p->sig = sprite_sig(s);
+    snprintf(p->name, sizeof(p->name), "%s", filename + (strlen(filename) > 39 ? strlen(filename) - 39 : 0));
+    /* recorte y tamano originales deben coincidir con los del motor */
+    /* (srcw/srch del motor son el tamano ya recortado: se compara el recorte y el tamano del sprite) */
+    (void)srcw; (void)srch;
+    p->verify = ((short)(hdr[14] | hdr[15] << 8) == clipl && (short)(hdr[16] | hdr[17] << 8) == clipt &&
+                 (p->half ? ((s->width + (clipl & 1) + 1) / 2 == p->w && (s->height + (clipt & 1) + 1) / 2 == p->h)
+                          : (s->width == p->w && s->height == p->h)));
+    if(!p->verify)
+        printf("[prep] %s: recorte/tamano no coinciden (dct %d,%d %dx%d; motor %d,%d %dx%d)\n", filename,
+               (short)(hdr[14] | hdr[15] << 8), (short)(hdr[16] | hdr[17] << 8), p->w, p->h, clipl, clipt, s->width, s->height);
+    /* conversion antigua con la paleta del propio sprite, y comparacion a tamano completo */
+    {
+        int ow = s->width, oh = s->height, otw = pow2(ow) < 16 ? 16 : pow2(ow);
+        unsigned short pal16[256], *buf = memalign(32, otw * oh * 2);
+        int ox = p->half ? (clipl & 1) : 0, oy = p->half ? (clipt & 1) : 0;
+        t0 = timer_us_gettime64();
+        /* colores de la paleta de DIBUJO (la del modelo, que el dibujo comprueba que coincide);
+           asi se verifica indice -> texel: forma, transparencia, entrelazado y reduccion */
+        for(i = 0; i < 256; i++) pal16[i] = p->col[i] == 0x7FFF ? 0x7FFF : p->col[i];
+        pal16[0] = 0;
+        if(buf)
+        {
+            int *linetab = (int *)s->data;
+            memset(buf, 0, otw * oh * 2);
+            for(y = 0; y < oh; y++)
+            {
+                unsigned char *data = ((unsigned char *)(linetab + y)) + linetab[y];
+                unsigned short *d = buf + y * otw;
+                x = 0;
+                for(;;)
+                {
+                    int clear = *data++, vis;
+                    if(clear == 0xFF) break;
+                    x += clear;
+                    vis = *data++;
+                    while(vis-- > 0 && x < ow) d[x++] = pal16[*data++];
+                    if(vis > 0) data += vis;
+                }
+            }
+        }
+        p->conv_us = (unsigned)(timer_us_gettime64() - t0);
+        if(!buf) p->verify = 0;
+        else
+        {
+            for(y = 0; y < oh; y++)
+                for(x = 0; x < ow; x++)
+                {
+                    unsigned short a = buf[y * otw + x];
+                    unsigned short b = p->half ? prep_texel(p, (x + ox) >> 1, (y + oy) >> 1) : prep_texel(p, x, y);
+                    if(a != b)
+                    {
+                        p->diffs++;
+                        if((a >> 15) != (b >> 15)) p->alpha_diffs++;
+                    }
+                }
+            free(buf);
+        }
+    }
+    nprep++;
+    if(dc_prep_mode == 2) prep_upload(p);
+}
+
+static prep_t *prep_find(const void *s)
+{
+    int i;
+    for(i = 0; i < nprep; i++) if(preps[i].spr == s) return &preps[i];
+    return NULL;
+}
+
+/* textura preparada si la paleta de dibujo da los mismos colores en los indices usados; NULL = ruta antigua */
+static tex_entry *prep_texture(prep_t *p, s_sprite *s, const unsigned *pal, int fill)
+{
+    int i;
+    if(dc_prep_mode <= 0 || dc_prep_force_old || fill || !p->verify || p->diffs) return NULL;
+    if(pal != p->okpal)
+    {
+        if(pal == p->badpal) { p->fallbacks++; return NULL; }
+        if(sprite_sig(s) != p->sig) return NULL;
+        for(i = 1; i < 256; i++)
+            if(p->col[i] != 0x7FFF &&
+               (pal ? c32_to_1555(pal[i]) : (unsigned short)(0x8000 | (i >> 3) * 0x421)) != p->col[i]) break;
+        if(i < 256) { p->badpal = pal; p->fallbacks++; return NULL; }
+        p->okpal = pal;
+    }
+    if(!p->te.used) prep_upload(p);
+    return p->te.used ? &p->te : NULL;
+}
+
+void dc_prep_release_ram(void)
+{
+    int i;
+    for(i = 0; i < nprep; i++) if(preps[i].te.used && preps[i].ram) { free(preps[i].ram); preps[i].ram = NULL; }
+    if(page_tex && page_ram) { free(page_ram); page_ram = NULL; }
+}
+
+void dc_prep_dump(void)
+{
+    int i, ram = 0, vram = 0, vreal = 0, data = 0;
+    static const char *fn[] = { "ARGB1555", "PAL4", "PAL8", "VQ" };
+    if(!nprep) return;
+    printf("== sprites nativos: modo %d (0 antigua, 1 subida al primer dibujado, 2 subida al cargar), %s%s, filtro %s\n",
+           dc_prep_mode, fn[dc_prep_fmt & 3], dc_prep_half ? " a la mitad" : "", dc_prep_point ? "punto" : "bilineal");
+    printf("   imagen                         w x h  textura  verif difs(alfa) leer us conv.antigua us subir us otras paletas\n");
+    for(i = 0; i < nprep; i++)
+    {
+        prep_t *p = &preps[i];
+        printf("   %-30s %3dx%-3d %4dx%-4d %-4s %4d(%d) %7u %12u %8u %u\n", p->name, p->w, p->h, p->tw, p->th,
+               p->verify && !p->diffs ? "ok" : "MAL", p->diffs, p->alpha_diffs, p->read_us, p->conv_us,
+               p->upload_us, p->fallbacks);
+        if(p->ram) ram += p->bytes;
+        if(p->fmt != 3) { data += p->bytes; if(p->te.used) { vram += p->bytes; vreal += p->vram_real; } }
+    }
+    if(dc_prep_fmt == 3)
+    {
+        data += page_bytes;
+        if(page_tex) { vram += page_bytes; vreal += page_vram_real; }
+        if(page_ram) ram += page_bytes;
+        printf("   pagina VQ %dx%d: %d bytes, leer %u us, subir %u us\n", page_n, page_n, page_bytes, page_read_us, page_upload_us);
+    }
+    printf("   datos preparados %d bytes; VRAM pedida %d, reservada de verdad %d; RAM aun retenida %d\n", data, vram, vreal, ram);
+}
+/* ------------------------------------------------------------------ fase 1: sprites nativos residentes
+   data/dcspr.bin (tools/dcsprpak.py): paginas PAL4/PAL8 entrelazadas con todos los fotogramas de los
+   modelos posibles del nivel, subidas a VRAM una vez y residentes. data/dcnative.txt: 1 nativo, 0 antiguo.
+   Paletas: el banco se elige en cada poligono. En cada cuadro se asignan bancos (16 entradas PAL4, 256 PAL8)
+   a las paletas EFECTIVAS que se dibujan; un banco con el mismo contenido se comparte y se conserva entre
+   cuadros; las escrituras se aplican antes de enviar la escena y tras pvr_wait_render_done. Si no hay
+   banco libre, el sprite va por la ruta antigua (contado). */
+typedef struct { unsigned char fmt, pad; unsigned short w, h, pad2; unsigned off, bytes; } nat_page_t;
+typedef struct { unsigned char n, idx[15]; } nat_group_t;
+typedef struct
+{
+    unsigned name;
+    unsigned short page, x, y, w, h;
+    unsigned char fmt, half;
+    unsigned short group;
+    short clipl, clipt;
+    unsigned short fw, fh;
+} nat_frame_t;
+static int nat_on = -1;                 /* -1 sin mirar, 0 apagado, 1 activo */
+static nat_page_t *nat_pages = NULL;
+static nat_group_t *nat_groups = NULL;
+static nat_frame_t *nat_frames = NULL;
+static char *nat_names = NULL;
+static int nat_npages = 0, nat_nframes = 0, nat_ngroups = 0;
+static tex_entry *nat_te = NULL;        /* una por pagina */
+static short *nat_hash = NULL;          /* nombre -> fotograma */
+#define NAT_HMASK 4095
+/* sprite del motor -> fotograma nativo */
+#define NAT_SMAP 8192
+typedef struct { const void *s; unsigned sig; short f; } nat_smap_t;
+static nat_smap_t *nat_smap = NULL;
+static unsigned nat_load_us = 0, nat_upload_us = 0, nat_vram = 0, nat_attached = 0, nat_mismatch = 0, nat_unknown = 0;
+
+/* bancos: 64 huecos de 16 entradas; los primeros los usan los fondos (dclayers) */
+static unsigned short pal_shadow[1024];
+static unsigned char slot_kind[64];     /* 0 libre/desconocido, 1 PAL4, 2 cabeza PAL8, 3 resto PAL8 */
+static unsigned slot_frame[64];         /* ultimo cuadro que lo uso */
+static unsigned char slot_dirty[64];
+static int slot_base = 16;
+static const unsigned short white16[16] = { 0, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF,
+                                            0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF };
+
+static unsigned nat_strhash(const char *s)
+{
+    unsigned h = 2166136261u;
+    for(; *s; s++)
+    {
+        char c = *s;
+        if(c >= 'A' && c <= 'Z') c += 32;
+        if(c == '\\') c = '/';
+        h = (h ^ (unsigned char)c) * 16777619u;
+    }
+    return h;
+}
+static int nat_streq(const char *a, const char *b)
+{
+    for(; *a && *b; a++, b++)
+    {
+        char x = *a, y = *b;
+        if(x >= 'A' && x <= 'Z') x += 32;
+        if(x == '\\') x = '/';
+        if(x != y) return 0;
+    }
+    return *a == *b;
+}
+
+static void nat_init(void)
+{
+    char m[8] = {0};
+    unsigned char hdr[24];
+    int h, i, n;
+    uint64 t0;
+    unsigned char *buf;
+    if(nat_on >= 0) return;
+    nat_on = 0;
+    h = openpackfile("data/dcnative.txt", packfile);
+    if(h < 0) return;
+    readpackfile(h, m, 7);
+    closepackfile(h);
+    printf("[nativo] data/dcnative.txt = %c\n", m[0]);
+    if(m[0] != '1') return;
+    t0 = timer_us_gettime64();
+    h = openpackfile("data/dcspr.bin", packfile);
+    if(h < 0) return;
+    if(readpackfile(h, hdr, 24) != 24 || memcmp(hdr, "DCSP", 4)) { closepackfile(h); return; }
+    nat_npages = hdr[8] | hdr[9] << 8;
+    nat_nframes = hdr[12] | hdr[13] << 8;
+    nat_ngroups = hdr[16] | hdr[17] << 8;
+    n = hdr[20] | hdr[21] << 8 | hdr[22] << 16;
+    nat_pages = malloc(nat_npages * sizeof(nat_page_t));
+    nat_groups = malloc(nat_ngroups * sizeof(nat_group_t) + 1);
+    nat_frames = malloc(nat_nframes * sizeof(nat_frame_t));
+    nat_names = malloc(n);
+    nat_te = calloc(nat_npages, sizeof(tex_entry));
+    nat_hash = malloc((NAT_HMASK + 1) * sizeof(short));
+    nat_smap = calloc(NAT_SMAP, sizeof(nat_smap_t));
+    buf = memalign(32, 65536);
+    if(!nat_pages || !nat_groups || !nat_frames || !nat_names || !nat_te || !nat_hash || !nat_smap || !buf)
+    {
+        printf("[nativo] sin memoria\n");
+        closepackfile(h);
+        free(buf);
+        return;
+    }
+    readpackfile(h, nat_pages, nat_npages * 16);
+    readpackfile(h, nat_groups, nat_ngroups * 16);
+    readpackfile(h, nat_frames, nat_nframes * 28);
+    readpackfile(h, nat_names, n);
+    memset(nat_hash, 0xFF, (NAT_HMASK + 1) * sizeof(short));
+    for(i = 0; i < nat_nframes; i++)
+    {
+        unsigned k = nat_strhash(nat_names + nat_frames[i].name) & NAT_HMASK;
+        while(nat_hash[k] >= 0) k = (k + 1) & NAT_HMASK;
+        nat_hash[k] = i;
+    }
+    nat_load_us = (unsigned)(timer_us_gettime64() - t0);
+    /* paginas: lectura por trozos de 64 KB y subida directa (sin tocar los pixeles) */
+    for(i = 0; i < nat_npages; i++)
+    {
+        nat_page_t *p = &nat_pages[i];
+        unsigned a = pvr_mem_available(), done = 0;
+        pvr_ptr_t tex = pvr_mem_malloc(p->bytes);
+        nat_vram += a - pvr_mem_available();
+        if(!tex) { printf("[nativo] sin VRAM para la pagina %d\n", i); continue; }
+        seekpackfile(h, p->off, SEEK_SET);
+        while(done < p->bytes)
+        {
+            unsigned c = p->bytes - done > 65536 ? 65536 : p->bytes - done;
+            uint64 t1;
+            if(readpackfile(h, buf, c) != (int)c) break;
+            t1 = timer_us_gettime64();
+            pvr_txr_load(buf, (unsigned char *)tex + done, c);
+            nat_upload_us += (unsigned)(timer_us_gettime64() - t1);
+            done += c;
+        }
+        nat_te[i].tex = tex; nat_te[i].tw = p->w; nat_te[i].th = p->h;
+        nat_te[i].used = done == p->bytes; nat_te[i].fmt = p->fmt; nat_te[i].key = &nat_te[i];
+    }
+    closepackfile(h);
+    free(buf);
+    nat_load_us = (unsigned)(timer_us_gettime64() - t0);
+    nat_on = 1;
+    printf("[nativo] %d paginas, %d fotogramas, %d grupos: VRAM %u KB, cargar+subir %u ms (subida %u ms), RAM tablas %d KB\n",
+           nat_npages, nat_nframes, nat_ngroups, nat_vram / 1024, nat_load_us / 1000, nat_upload_us / 1000,
+           (int)(nat_npages * 16 + nat_ngroups * 16 + nat_nframes * 28 + n + (NAT_HMASK + 1) * 2 +
+                 NAT_SMAP * sizeof(nat_smap_t) + nat_npages * sizeof(tex_entry)) / 1024);
+}
+
+void dc_nat_attach(const char *filename, s_sprite *s, int clipl, int clipt)
+{
+    unsigned k;
+    int f = -1;
+    nat_init();
+    if(nat_on != 1 || !s || s->width <= 0) return;
+    for(k = nat_strhash(filename) & NAT_HMASK; nat_hash[k] >= 0; k = (k + 1) & NAT_HMASK)
+        if(nat_streq(filename, nat_names + nat_frames[nat_hash[k]].name)) { f = nat_hash[k]; break; }
+    if(f < 0) { nat_unknown++; return; }
+    {
+        nat_frame_t *fr = &nat_frames[f];
+        if(fr->clipl != clipl || fr->clipt != clipt || fr->fw != s->width || fr->fh != s->height)
+        {
+            nat_mismatch++;
+            return;
+        }
+    }
+    for(k = ((unsigned)(size_t)s * 2654435761u >> 11) & (NAT_SMAP - 1); nat_smap[k].s && nat_smap[k].s != s; k = (k + 1) & (NAT_SMAP - 1));
+    nat_smap[k].s = s;
+    nat_smap[k].sig = sprite_sig(s);
+    nat_smap[k].f = f;
+    nat_attached++;
+}
+
+static nat_frame_t *nat_lookup(s_sprite *s)
+{
+    unsigned k;
+    if(nat_on != 1) return NULL;
+    for(k = ((unsigned)(size_t)s * 2654435761u >> 11) & (NAT_SMAP - 1); nat_smap[k].s; k = (k + 1) & (NAT_SMAP - 1))
+        if(nat_smap[k].s == s)
+            return nat_smap[k].sig == sprite_sig(s) ? &nat_frames[nat_smap[k].f] : NULL;
+    return NULL;
+}
+
+/* banco para unos colores; devuelve el numero de banco del PVR (PAL4: 0..63, PAL8: 0..3) o -1 */
+static int pal_request(const unsigned short *cols, int fmt)
+{
+    int n = fmt == 1 ? 1 : 16, i, sl, best = -1;
+    /* 1) ya esta en la paleta con el mismo contenido */
+    for(sl = slot_base; sl + n <= 64; sl += (fmt == 1 ? 1 : 16))
+    {
+        if(fmt == 2 && (sl & 15)) continue;
+        if(slot_kind[sl] != (fmt == 1 ? 1 : 2)) continue;
+        if(!memcmp(&pal_shadow[sl * 16], cols, n * 32))
+        {
+            for(i = 0; i < n; i++) slot_frame[sl + i] = frame_no;
+            return fmt == 1 ? sl : sl >> 4;
+        }
+    }
+    /* 2) hueco libre en este cuadro (el menos reciente) */
+    for(sl = slot_base; sl + n <= 64; sl += (fmt == 1 ? 1 : 16))
+    {
+        int ok = 1;
+        if(fmt == 2 && (sl & 15)) continue;
+        for(i = 0; i < n; i++) if(slot_frame[sl + i] == frame_no) { ok = 0; break; }
+        if(!ok) continue;
+        if(best < 0 || slot_frame[sl] < slot_frame[best]) best = sl;
+    }
+    if(best < 0) return -1;
+    memcpy(&pal_shadow[best * 16], cols, n * 32);
+    for(i = 0; i < n; i++)
+    {
+        slot_kind[best + i] = fmt == 1 ? 1 : (i ? 3 : 2);
+        slot_frame[best + i] = frame_no;
+        slot_dirty[best + i] = 1;
+    }
+    return fmt == 1 ? best : best >> 4;
+}
+
+/* banco para un fotograma con la paleta de dibujo; cache del cuadro por (paleta, grupo, silueta) */
+#define NAT_FCACHE 64
+static struct { const void *pal; int group; unsigned frame; short bank; } nat_fcache[NAT_FCACHE];
+static int nat_nfc = 0;
+static unsigned nat_fc_frame = 0;
+static int nat_bank_for(nat_frame_t *nf, const unsigned *pal, int fill)
+{
+    unsigned short cols[256];
+    int i, g, bank;
+    if(fill && nf->fmt == 2) { fc.fb_fill8++; return -1; }
+    g = nf->fmt == 1 ? (fill ? -2 : nf->group) : -1;
+    if(nat_fc_frame != frame_no) { nat_fc_frame = frame_no; nat_nfc = 0; }
+    for(i = 0; i < nat_nfc; i++)
+        if(nat_fcache[i].pal == (fill ? NULL : (const void *)pal) && nat_fcache[i].group == g)
+        {
+            if(nat_fcache[i].bank < 0) fc.fb_over++;
+            return nat_fcache[i].bank;
+        }
+    if(nf->fmt == 1)
+    {
+        if(fill) memcpy(cols, white16, 32);
+        else
+        {
+            nat_group_t *gr = &nat_groups[nf->group];
+            cols[0] = 0;
+            for(i = 0; i < 15; i++)
+                cols[i + 1] = i < gr->n ? (pal ? c32_to_1555(pal[gr->idx[i]]) : (unsigned short)(0x8000 | (gr->idx[i] >> 3) * 0x421)) : 0;
+        }
+    }
+    else
+    {
+        cols[0] = 0;
+        for(i = 1; i < 256; i++) cols[i] = pal ? c32_to_1555(pal[i]) : (unsigned short)(0x8000 | (i >> 3) * 0x421);
+    }
+    bank = pal_request(cols, nf->fmt);
+    if(bank < 0) fc.fb_over++;
+    if(nat_nfc < NAT_FCACHE)
+    {
+        nat_fcache[nat_nfc].pal = fill ? NULL : (const void *)pal;
+        nat_fcache[nat_nfc].group = g;
+        nat_fcache[nat_nfc].bank = bank;
+        nat_nfc++;
+    }
+    return bank;
+}
+
+static void nat_begin_frame(void)
+{
+    int b = dc_layers_banks_used(), i;
+    if(b * 16 != slot_base)
+    {
+        slot_base = b * 16;                   /* los fondos han cambiado: lo de debajo ya no es nuestro */
+        for(i = 0; i < 64; i++) slot_kind[i] = 0;
+    }
+}
+
+/* video.c: antes de pvr_scene_begin. Escribe los bancos nuevos cuando el render anterior ha terminado. */
+void dc_spr_apply_palettes(void)
+{
+    int sl, i, any = 0, used = 0;
+    for(sl = slot_base; sl < 64; sl++)
+    {
+        if(slot_frame[sl] == frame_no) used++;
+        if(slot_dirty[sl]) any = 1;
+    }
+    if(used * 16 > (int)fc.entries) fc.entries = used * 16;
+    if(!any) return;
+    {
+        uint64 t0 = timer_us_gettime64();
+        pvr_wait_render_done();
+        fc.wait_us += (unsigned)(timer_us_gettime64() - t0);
+    }
+    for(sl = slot_base; sl < 64; sl++)
+        if(slot_dirty[sl])
+        {
+            for(i = 0; i < 16; i++) pvr_set_pal_entry(sl * 16 + i, pal_shadow[sl * 16 + i]);
+            slot_dirty[sl] = 0;
+            fc.writes++;
+        }
+}
+
+/* ------------------------------------------------------------------ registro de cuadros (en memoria) */
+typedef struct
+{
+    unsigned frame;
+    unsigned short ms10, logic10, draw10, nat, conv, conv10, scr, over, entries, writes, loads, load_ms;
+    int camx;
+} slow_t;
+#define SLOW_MAX 200
+static slow_t slow[SLOW_MAX];
+static int nslow = 0, slow_lost = 0;
+static unsigned st_frames, st_over, st_max_us, st_max_frame, st_nat, st_conv, st_conv_us, st_conv_kb, st_conv_max_us,
+                st_scr, st_fb_nomap, st_fb_fill8, st_fb_over, st_writes, st_wait_max, st_entries_max;
+extern int compat_loads_n;
+extern unsigned compat_loads_ms;
+static int last_loads_n = 0;
+static unsigned last_loads_ms = 0;
+
+void dc_frame_dump(const char *why)
+{
+    int i;
+    if(!st_frames) return;
+    printf("== cuadros (%s): %u, por encima de 16.7 ms %u, maximo %u.%u ms (cuadro %u); ruta %s\n", why, st_frames, st_over,
+           st_max_us / 1000, (st_max_us / 100) % 10, st_max_frame, nat_on == 1 ? "NATIVA" : "antigua");
+    printf("   sprites nativos dibujados %u; a la ruta antigua: sin fotograma nativo %u, silueta PAL8 %u, sin banco libre %u\n",
+           st_nat, st_fb_nomap, st_fb_fill8, st_fb_over);
+    printf("   enlaces al cargar: %u sprites con fotograma nativo, %u sin el (no estan en dcspr.bin), %u con recorte distinto\n",
+           nat_attached, nat_unknown, nat_mismatch);
+    printf("   conversiones antiguas (primer dibujado): %u, %u ms, %u KB, la peor en un cuadro %u.%u ms; pantallas convertidas %u\n",
+           st_conv, st_conv_us / 1000, st_conv_kb, st_conv_max_us / 1000, (st_conv_max_us / 100) % 10, st_scr);
+    printf("   paletas: maximo de entradas a la vez %u (de %d libres para sprites), bancos escritos %u, espera al render la peor %u us\n",
+           st_entries_max, 1024 - slot_base * 16, st_writes, st_wait_max);
+    if(nslow)
+        printf("   cuadro    ms logica dibujo | nativos conv ms  pant desb | entradas escritos | cargas ms | camara\n");
+    for(i = 0; i < nslow; i++)
+    {
+        slow_t *s = &slow[i];
+        printf("   %6u %4u.%u %4u.%u %4u.%u | %7u %4u %3u.%u %4u %4u | %8u %8u | %6u %5u | %d\n", s->frame,
+               s->ms10 / 10, s->ms10 % 10, s->logic10 / 10, s->logic10 % 10, s->draw10 / 10, s->draw10 % 10,
+               s->nat, s->conv, s->conv10 / 10, s->conv10 % 10, s->scr, s->over, s->entries, s->writes, s->loads, s->load_ms, s->camx);
+    }
+    if(slow_lost) printf("   (%d cuadros lentos mas sin sitio)\n", slow_lost);
+    nslow = slow_lost = 0;
+    st_frames = st_over = st_max_us = st_max_frame = st_nat = st_conv = st_conv_us = st_conv_kb = st_conv_max_us = 0;
+    st_scr = st_fb_nomap = st_fb_fill8 = st_fb_over = st_writes = st_wait_max = st_entries_max = 0;
+}
+
+/* video.c (dc_prof_mark 0): fin de un cuadro */
+void dc_frame_end(unsigned frame_us, unsigned logic_us, unsigned draw_us)
+{
+    extern float advancex;
+    extern int pause;
+    static int was_paused = 0;
+    int loads = compat_loads_n - last_loads_n;
+    unsigned load_ms = compat_loads_ms - last_loads_ms;
+    last_loads_n = compat_loads_n;
+    last_loads_ms = compat_loads_ms;
+    st_frames++;
+    if(frame_us > 17500) st_over++;
+    if(frame_us > st_max_us) { st_max_us = frame_us; st_max_frame = frame_no; }
+    st_nat += fc.nat; st_conv += fc.conv; st_conv_us += fc.conv_us; st_conv_kb += fc.conv_kb;
+    if(fc.conv_us > st_conv_max_us) st_conv_max_us = fc.conv_us;
+    st_scr += fc.scr_conv; st_fb_nomap += fc.fb_nomap; st_fb_fill8 += fc.fb_fill8; st_fb_over += fc.fb_over;
+    st_writes += fc.writes;
+    if(fc.wait_us > st_wait_max) st_wait_max = fc.wait_us;
+    if(fc.entries > st_entries_max) st_entries_max = fc.entries;
+    if(frame_us > 20000)
+    {
+        if(nslow < SLOW_MAX)
+        {
+            slow_t *s = &slow[nslow++];
+            s->frame = frame_no;
+            s->ms10 = frame_us > 6553500 ? 65535 : frame_us / 100;
+            s->logic10 = logic_us > 6553500 ? 65535 : logic_us / 100;
+            s->draw10 = draw_us > 6553500 ? 65535 : draw_us / 100;
+            s->nat = fc.nat; s->conv = fc.conv; s->conv10 = fc.conv_us / 100; s->scr = fc.scr_conv;
+            s->over = fc.fb_over; s->entries = fc.entries; s->writes = fc.writes;
+            s->loads = loads; s->load_ms = load_ms;
+            s->camx = (int)advancex;
+        }
+        else slow_lost++;
+    }
+    memset(&fc, 0, sizeof(fc));
+    if(pause && !was_paused) dc_frame_dump("pausa");
+    was_paused = pause;
+}
+
+/* textura de una pantalla (fondos de menu, etc.) */
+static tex_entry *screen_texture(s_screen *sc, int transbg)
+{
+    int slot, w = sc->width, h = sc->height, tw, th, x, y, i;
+    unsigned sig = (unsigned)w * 7u + (unsigned)h + (unsigned)transbg * 991u;
+    tex_entry *e;
+    unsigned short *buf, pal16[256];
+    if(w <= 0 || h <= 0 || w > 1024 || h > 1024) return NULL;
+    /* firma: muestras repartidas por la imagen */
+    for(i = 0; i < 64; i++)
+    {
+        int px = (i * 37) % w, py = (i * 53) % h;
+        if(sc->pixelformat == PIXEL_x8) sig = sig * 33u + ((unsigned char *)sc->data)[py * w + px];
+        else sig = sig * 33u + ((unsigned *)sc->data)[py * w + px];
+    }
+    if(sc->pixelformat == PIXEL_x8 && sc->palette) sig ^= ((unsigned *)sc->palette)[1] * 3u + ((unsigned *)sc->palette)[200];
+    e = find_entry(sc, NULL, sig, &slot);
+    if(e) { e->last = frame_no; return e; }
+    fc.scr_conv++;
+    if(slot < 0) { evict_one(); find_entry(sc, NULL, sig, &slot); if(slot < 0) return NULL; }
+    tw = pow2(w); th = pow2(h);
+    if(tw < 16) tw = 16;
+    buf = conv_buffer(tw * h);
+    if(!buf) return NULL;
+    if(sc->pixelformat == PIXEL_x8)
+    {
+        for(i = 0; i < 256; i++) pal16[i] = sc->palette ? c32_to_1555(((unsigned *)sc->palette)[i]) : 0x8000 | (i >> 3) * 0x421;
+        if(transbg) pal16[0] = 0;
+        for(y = 0; y < h; y++)
+        {
+            const unsigned char *s = (const unsigned char *)sc->data + y * w;
+            unsigned short *d = buf + y * tw;
+            for(x = 0; x < w; x++) d[x] = pal16[s[x]];
+        }
+    }
+    else if(sc->pixelformat == PIXEL_32)
+    {
+        for(y = 0; y < h; y++)
+        {
+            const unsigned *s = (const unsigned *)sc->data + y * w;
+            unsigned short *d = buf + y * tw;
+            for(x = 0; x < w; x++)
+                d[x] = ((transbg && !s[x]) || s[x] == DC_SCREEN_KEY) ? 0 : c32_to_1555(s[x]);
+        }
+    }
+    else
+    {
+        conv_done(buf);
+        return NULL;
+    }
+    e = &cache[slot];
+    e->tex = vram_alloc(tw * th * 2);
+    if(!e->tex) { conv_done(buf); memset(e, 0, sizeof(*e)); return NULL; }
+    pvr_txr_load(buf, e->tex, tw * h * 2);
+    conv_done(buf);
+    e->key = sc; e->pal = NULL; e->sig = sig;
+    e->tw = tw; e->th = th; e->w = w; e->h = h;
+    e->bytes = tw * th * 2; e->last = frame_no; e->used = 1;
+    cache_bytes += e->bytes; cache_count++;
+    return e;
+}
+
+/* ------------------------------------------------------------------ comandos del cuadro */
+
+#define MAX_CMDS 900
+enum { C_QUAD, C_LAYER };
+
+typedef struct
+{
+    unsigned char type, mode, textured, point;
+    short layer, bank;              /* bank: banco de paleta de un sprite nativo (-1 = el de la textura) */
+    tex_entry *t;
+    float x[4], y[4], u[4], v[4];
+    unsigned col;                   /* color base (rgb) */
+} cmd_t;
+
+static cmd_t cmds[MAX_CMDS];
+static int ncmds = 0, ready = 0;
+static short layer_order[256];
+static int nlayers_q = 0, next_layer = 0;
+static int clip_w = 480, clip_h = 272;
+
+void dc_spr_invalidate(void)
+{
+    ready = 0;
+    ncmds = 0;
+}
+
+int dc_spr_frame_ready(void)
+{
+    return ready;
+}
+
+void dc_spr_begin_frame(void)
+{
+    int i, j;
+    frame_no++;
+    ncmds = 0;
+    ready = 0;
+    if(nat_on == 1) nat_begin_frame();
+    clip_w = videomodes.hRes;
+    clip_h = videomodes.vRes;
+    /* capas de nivel ordenadas por z (estable) para intercalarlas */
+    nlayers_q = dc_layers_qcount();
+    if(nlayers_q > 256) nlayers_q = 256;
+    for(i = 0; i < nlayers_q; i++) layer_order[i] = i;
+    for(i = 1; i < nlayers_q; i++)
+    {
+        short k = layer_order[i];
+        for(j = i - 1; j >= 0 && dc_layers_qz(layer_order[j]) > dc_layers_qz(k); j--) layer_order[j + 1] = layer_order[j];
+        layer_order[j + 1] = k;
+    }
+    next_layer = 0;
+}
+
+static void flush_layers(int z, int all)
+{
+    while(next_layer < nlayers_q && (all || dc_layers_qz(layer_order[next_layer]) <= z) && ncmds < MAX_CMDS)
+    {
+        cmds[ncmds].type = C_LAYER;
+        cmds[ncmds].layer = layer_order[next_layer];
+        ncmds++;
+        next_layer++;
+    }
+}
+
+void dc_spr_end_frame(void)
+{
+    flush_layers(0, 1);
+    ready = 1;
+}
+
+/* modo de mezcla del motor -> nuestro: 0 normal, 1 mitad, 2 pantalla, 3 multiplicar, 4 sumar */
+static int blend_of(int alpha)
+{
+    switch(alpha)
+    {
+    case 1: return 2;
+    case 2: return 3;
+    case 5: return 4;
+    case 3:
+    case 4:
+    case 6: return 1;
+    default: return 0;
+    }
+}
+
+/* recorta un quad alineado a los ejes contra el rectangulo de pantalla */
+static int clip_axis(cmd_t *c, float cx0, float cy0, float cx1, float cy1)
+{
+    float x0 = c->x[0], x1 = c->x[1], y0 = c->y[0], y1 = c->y[2];
+    float u0 = c->u[0], u1 = c->u[1], v0 = c->v[0], v1 = c->v[2];
+    float nx0 = x0, nx1 = x1, ny0 = y0, ny1 = y1;
+    if(x1 < x0) { float t = x0; x0 = x1; x1 = t; t = u0; u0 = u1; u1 = t; nx0 = x0; nx1 = x1; }
+    if(y1 < y0) { float t = y0; y0 = y1; y1 = t; t = v0; v0 = v1; v1 = t; ny0 = y0; ny1 = y1; }
+    if(x1 <= cx0 || x0 >= cx1 || y1 <= cy0 || y0 >= cy1) return 0;
+    if(nx0 < cx0) nx0 = cx0;
+    if(nx1 > cx1) nx1 = cx1;
+    if(ny0 < cy0) ny0 = cy0;
+    if(ny1 > cy1) ny1 = cy1;
+    if(x1 > x0)
+    {
+        float du = (u1 - u0) / (x1 - x0);
+        float a = u0 + (nx0 - x0) * du, b = u0 + (nx1 - x0) * du;
+        u0 = a; u1 = b;
+    }
+    if(y1 > y0)
+    {
+        float dv = (v1 - v0) / (y1 - y0);
+        float a = v0 + (ny0 - y0) * dv, b = v0 + (ny1 - y0) * dv;
+        v0 = a; v1 = b;
+    }
+    c->x[0] = c->x[2] = nx0; c->x[1] = c->x[3] = nx1;
+    c->y[0] = c->y[1] = ny0; c->y[2] = c->y[3] = ny1;
+    c->u[0] = c->u[2] = u0; c->u[1] = c->u[3] = u1;
+    c->v[0] = c->v[1] = v0; c->v[2] = c->v[3] = v1;
+    return 1;
+}
+
+static void software_fallback_sprite(int x, int y, s_sprite *s, s_drawmethod *dm)
+{
+    extern s_screen *vscreen;
+    putsprite(x, y, s, vscreen, dm);
+    dc_overlay_dirty = 1;
+}
+
+static void emit_one_sprite(int x, int y, s_sprite *s, s_drawmethod *dm, int flag)
+{
+    cmd_t *c;
+    tex_entry *t = NULL;
+    const unsigned *pal;
+    nat_frame_t *nf;
+    float zx = 1, zy = 1, cx, cy, l, tp, r, b, shift = 0, uw, vh;
+    int fill, i, rot = 0, bank = -1;
+    if(ncmds >= MAX_CMDS) return;
+    if(flag && (!dm->scalex || !dm->scaley)) return;
+    fill = flag && dm->fillcolor != TRANSPARENT_IDX;
+    pal = (const unsigned *)((flag && dm->table) ? dm->table : s->palette);
+    nf = nat_on == 1 ? nat_lookup(s) : NULL;
+    if(nf)
+    {
+        bank = nat_bank_for(nf, pal, fill);
+        if(bank < 0) nf = NULL;
+        else { t = &nat_te[nf->page]; fc.nat++; }
+    }
+    else if(nat_on == 1) fc.fb_nomap++;
+    if(!nf)
+    {
+        prep_t *pp = nprep ? prep_find(s) : NULL;
+        uint64 t0 = pp && !pp->first_frame ? timer_us_gettime64() : 0;
+        t = pp ? prep_texture(pp, s, pal, fill) : NULL;
+        if(!t) t = sprite_texture(s, pal, fill);
+        if(t0 && t)
+        {
+            pp->first_us = (unsigned)(timer_us_gettime64() - t0);
+            pp->first_frame = frame_no;
+        }
+    }
+    if(!t || !t->used) return;
+    cx = s->centerx + (flag ? dm->centerx : 0);
+    cy = s->centery + (flag ? dm->centery : 0);
+    if(flag)
+    {
+        zx = dm->scalex / 256.0f;
+        zy = dm->scaley / 256.0f;
+        shift = dm->shiftx / 256.0f;
+        rot = dm->rotate;
+    }
+    l = -cx * zx;
+    tp = -cy * zy;
+    r = l + s->width * zx;
+    b = tp + s->height * zy;
+    {
+        /* textura a la mitad: mismo quad (tamano, pivote), la mitad de texeles; recorte impar = medio texel */
+        int half = nf ? nf->half : t->half;
+        float hs = half ? 0.5f : 1.0f;
+        float ou = half ? (float)(s->offsetx & 1) * 0.5f / t->tw : 0, ov = half ? (float)(s->offsety & 1) * 0.5f / t->th : 0;
+        float u0 = (nf ? (float)nf->x / t->tw : t->u0) + ou, v0 = (nf ? (float)nf->y / t->th : t->v0) + ov;
+        uw = u0 + (float)s->width * hs / t->tw;
+        vh = v0 + (float)s->height * hs / t->th;
+        c = &cmds[ncmds];
+        c->type = C_QUAD;
+        c->textured = 1;
+        c->t = t;
+        c->bank = nf ? bank : -1;
+        c->point = nf ? half : (t->half && dc_prep_point);
+        c->x[0] = l; c->y[0] = tp; c->u[0] = u0; c->v[0] = v0;
+        c->x[1] = r; c->y[1] = tp; c->u[1] = uw; c->v[1] = v0;
+        c->x[2] = l; c->y[2] = b;  c->u[2] = u0; c->v[2] = vh;
+        c->x[3] = r; c->y[3] = b;  c->u[3] = uw; c->v[3] = vh;
+    }
+    if(flag && dm->flipx) for(i = 0; i < 4; i++) c->x[i] = -c->x[i];
+    if(flag && dm->flipy) { for(i = 0; i < 4; i++) c->y[i] = -c->y[i]; shift = -shift; }
+    if(shift != 0) for(i = 0; i < 4; i++) c->x[i] += c->y[i] * shift;
+    if(rot)
+    {
+        float a = rot * (float)M_PI / 180.0f, sa = sinf(a), ca = cosf(a);
+        for(i = 0; i < 4; i++)
+        {
+            float px = c->x[i], py = c->y[i];
+            c->x[i] = px * ca - py * sa;
+            c->y[i] = px * sa + py * ca;
+        }
+    }
+    for(i = 0; i < 4; i++) { c->x[i] += x; c->y[i] += y; }
+    if(!rot && shift == 0)
+    {
+        float x0 = 0, y0 = 0, x1 = clip_w, y1 = clip_h;
+        if(flag && dm->clipw > 0 && dm->cliph > 0)
+        {
+            if(dm->clipx > x0) x0 = dm->clipx;
+            if(dm->clipy > y0) y0 = dm->clipy;
+            if(dm->clipx + dm->clipw < x1) x1 = dm->clipx + dm->clipw;
+            if(dm->clipy + dm->cliph < y1) y1 = dm->clipy + dm->cliph;
+        }
+        if(!clip_axis(c, x0, y0, x1, y1)) return;
+    }
+    c->mode = flag ? blend_of(dm->alpha) : 0;
+    c->col = fill ? (dm->fillcolor & 0xFFFFFF) : 0xFFFFFF;
+    ncmds++;
+}
+
+void dc_spr_emit_sprite(int x, int y, int z, int sortid, void *sprite, void *drawmethod)
+{
+    s_sprite *s = (s_sprite *)sprite;
+    s_drawmethod *dm = (s_drawmethod *)drawmethod;
+    int flag = dm && dm->flag;
+    int xrep = 1, yrep = 1, xspan = 0, yspan = 0, i, j;
+    (void)sortid;
+    if(!s) return;
+    flush_layers(z, 0);
+    if(flag && (dm->water.watermode || s->mask))
+    {
+        software_fallback_sprite(x, y, s, dm);
+        return;
+    }
+    if(flag)
+    {
+        xrep = dm->xrepeat; yrep = dm->yrepeat; xspan = dm->xspan; yspan = dm->yspan;
+    }
+    for(j = 0; j < yrep; j++)
+        for(i = 0; i < xrep; i++)
+            emit_one_sprite(x + i * xspan, y + j * yspan, s, dm, flag);
+}
+
+void dc_spr_emit_screen(int x, int y, int z, int sortid, void *screen, void *drawmethod)
+{
+    s_screen *sc = (s_screen *)screen;
+    s_drawmethod *dm = (s_drawmethod *)drawmethod;
+    int flag = dm && dm->flag;
+    tex_entry *t;
+    cmd_t *c;
+    extern int pause;
+    (void)sortid;
+    /* en pausa la pantalla es la imagen congelada del juego (con personajes y marcador):
+       todas las capas del nivel van por debajo */
+    flush_layers(z, pause ? 1 : 0);
+    if(!sc || ncmds >= MAX_CMDS) return;
+    if(flag && (dm->water.watermode || dm->scalex != 256 || dm->scaley != 256 || dm->rotate ||
+                dm->xrepeat > 1 || dm->yrepeat > 1))
+    {
+        extern s_screen *vscreen;
+        putscreen(vscreen, sc, x, y, dm);
+        dc_overlay_dirty = 1;
+        return;
+    }
+    t = screen_texture(sc, flag && dm->transbg);
+    if(!t)
+    {
+        extern s_screen *vscreen;
+        putscreen(vscreen, sc, x, y, dm);
+        dc_overlay_dirty = 1;
+        return;
+    }
+    c = &cmds[ncmds];
+    c->type = C_QUAD; c->textured = 1; c->t = t; c->bank = -1; c->point = 0;
+    c->x[0] = c->x[2] = x; c->x[1] = c->x[3] = x + sc->width;
+    c->y[0] = c->y[1] = y; c->y[2] = c->y[3] = y + sc->height;
+    c->u[0] = c->u[2] = 0; c->u[1] = c->u[3] = (float)sc->width / t->tw;
+    c->v[0] = c->v[1] = 0; c->v[2] = c->v[3] = (float)sc->height / t->th;
+    if(!clip_axis(c, 0, 0, clip_w, clip_h)) return;
+    c->mode = flag ? blend_of(dm->alpha) : 0;
+    c->col = 0xFFFFFF;
+    ncmds++;
+}
+
+void dc_spr_emit_box(int x, int y, int w, int h, int z, int colour, void *drawmethod)
+{
+    s_drawmethod *dm = (s_drawmethod *)drawmethod;
+    int flag = dm && dm->flag;
+    cmd_t *c;
+    flush_layers(z, 0);
+    if(ncmds >= MAX_CMDS || w <= 0 || h <= 0) return;
+    c = &cmds[ncmds];
+    c->type = C_QUAD; c->textured = 0; c->t = NULL;
+    c->x[0] = c->x[2] = x; c->x[1] = c->x[3] = x + w;
+    c->y[0] = c->y[1] = y; c->y[2] = c->y[3] = y + h;
+    memset(c->u, 0, sizeof(c->u)); memset(c->v, 0, sizeof(c->v));
+    if(!clip_axis(c, 0, 0, clip_w, clip_h)) return;
+    c->mode = flag ? blend_of(dm->alpha) : 0;
+    c->col = (unsigned)colour & 0xFFFFFF;
+    ncmds++;
+}
+
+void dc_spr_emit_line(int x0, int y0, int x1, int y1, int z, int colour, void *drawmethod)
+{
+    /* linea como quad de 1 px de grosor */
+    s_drawmethod *dm = (s_drawmethod *)drawmethod;
+    int flag = dm && dm->flag;
+    float dx = x1 - x0, dy = y1 - y0, len = sqrtf(dx * dx + dy * dy), nx, ny;
+    cmd_t *c;
+    flush_layers(z, 0);
+    if(ncmds >= MAX_CMDS) return;
+    if(len < 0.5f) { dc_spr_emit_box(x0, y0, 1, 1, z, colour, drawmethod); return; }
+    nx = -dy / len * 0.5f; ny = dx / len * 0.5f;
+    c = &cmds[ncmds];
+    c->type = C_QUAD; c->textured = 0; c->t = NULL;
+    c->x[0] = x0 + nx; c->y[0] = y0 + ny;
+    c->x[1] = x1 + nx; c->y[1] = y1 + ny;
+    c->x[2] = x0 - nx; c->y[2] = y0 - ny;
+    c->x[3] = x1 - nx; c->y[3] = y1 - ny;
+    memset(c->u, 0, sizeof(c->u)); memset(c->v, 0, sizeof(c->v));
+    c->mode = flag ? blend_of(dm->alpha) : 0;
+    c->col = (unsigned)colour & 0xFFFFFF;
+    ncmds++;
+}
+
+/* ------------------------------------------------------------------ dibujo */
+
+static void set_blend(pvr_poly_cxt_t *cxt, int mode)
+{
+    cxt->depth.comparison = PVR_DEPTHCMP_ALWAYS;
+    cxt->depth.write = PVR_DEPTHWRITE_DISABLE;
+    cxt->gen.culling = PVR_CULLING_NONE;
+    switch(mode)
+    {
+    case 2:     /* pantalla */
+        cxt->blend.src = PVR_BLEND_ONE;
+        cxt->blend.dst = PVR_BLEND_INVDESTCOLOR;
+        break;
+    case 3:     /* multiplicar */
+        cxt->blend.src = PVR_BLEND_DESTCOLOR;
+        cxt->blend.dst = PVR_BLEND_INVSRCALPHA;
+        break;
+    case 4:     /* sumar */
+        cxt->blend.src = PVR_BLEND_ONE;
+        cxt->blend.dst = PVR_BLEND_ONE;
+        break;
+    default:    /* normal y mitad: premultiplicado */
+        cxt->blend.src = PVR_BLEND_ONE;
+        cxt->blend.dst = PVR_BLEND_INVSRCALPHA;
+        break;
+    }
+}
+
+void dc_spr_draw_all(float scale, float sx0, float sy0, float bright)
+{
+    int i, k;
+    pvr_poly_cxt_t cxt;
+    pvr_poly_hdr_t hdr;
+    pvr_vertex_t v;
+    tex_entry *cur_t = (tex_entry *)1;
+    int cur_mode = -1, cur_tex = -1, cur_bank = -2, cur_point = -1;
+    for(i = 0; i < ncmds; i++)
+    {
+        cmd_t *c = &cmds[i];
+        unsigned a8, r, g, b;
+        float f;
+        if(c->type == C_LAYER)
+        {
+            dc_layer_draw_item(c->layer, scale, sx0, sy0, bright);
+            cur_t = (tex_entry *)1; cur_mode = -1; cur_tex = -1;
+            continue;
+        }
+        if(c->textured && (!c->t || !c->t->used)) continue;
+        if(c->t != cur_t || c->mode != cur_mode || c->textured != cur_tex ||
+           (c->textured && (c->bank != cur_bank || c->point != cur_point)))
+        {
+            if(c->textured)
+            {
+                int f = c->t->fmt & 3, fm;
+                if(f == 1)
+                    fm = PVR_TXRFMT_PAL4BPP | PVR_TXRFMT_4BPP_PAL(c->bank >= 0 ? c->bank : PREP_BANK4) | PVR_TXRFMT_TWIDDLED;
+                else if(f == 2)
+                    fm = PVR_TXRFMT_PAL8BPP | PVR_TXRFMT_8BPP_PAL(c->bank >= 0 ? c->bank : PREP_BANK8) | PVR_TXRFMT_TWIDDLED;
+                else if(f == 3)
+                    fm = PVR_TXRFMT_ARGB1555 | PVR_TXRFMT_VQ_ENABLE | PVR_TXRFMT_TWIDDLED;
+                else
+                    fm = PVR_TXRFMT_ARGB1555 | PVR_TXRFMT_NONTWIDDLED;
+                pvr_poly_cxt_txr(&cxt, PVR_LIST_TR_POLY, fm, c->t->tw, c->t->th, c->t->tex,
+                                 c->point ? PVR_FILTER_NONE : PVR_FILTER_BILINEAR);
+                cxt.txr.env = PVR_TXRENV_MODULATEALPHA;
+                cxt.txr.uv_clamp = PVR_UVCLAMP_UV;
+            }
+            else
+            {
+                pvr_poly_cxt_col(&cxt, PVR_LIST_TR_POLY);
+            }
+            set_blend(&cxt, c->mode);
+            pvr_poly_compile(&hdr, &cxt);
+            pvr_prim(&hdr, sizeof(hdr));
+            cur_t = c->t; cur_mode = c->mode; cur_tex = c->textured; cur_bank = c->bank; cur_point = c->point;
+        }
+        /* color del vertice: 0x00BBGGRR del motor; premultiplicado por alfa en modos normal/mitad */
+        a8 = (c->mode == 1) ? 128 : 255;
+        f = bright * ((c->mode <= 1) ? a8 / 255.0f : 1.0f);
+        r = (unsigned)((c->col & 0xFF) * f);
+        g = (unsigned)(((c->col >> 8) & 0xFF) * f);
+        b = (unsigned)(((c->col >> 16) & 0xFF) * f);
+        if(!c->textured && c->mode <= 1) a8 = (c->mode == 1) ? 128 : 255;
+        v.argb = (a8 << 24) | (r << 16) | (g << 8) | b;
+        v.oargb = 0;
+        v.z = 1.0f;
+        for(k = 0; k < 4; k++)
+        {
+            v.flags = (k == 3) ? PVR_CMD_VERTEX_EOL : PVR_CMD_VERTEX;
+            v.x = sx0 + c->x[k] * scale;
+            v.y = sy0 + c->y[k] * scale;
+            v.u = c->u[k];
+            v.v = c->v[k];
+            pvr_prim(&v, sizeof(v));
+        }
+    }
+}

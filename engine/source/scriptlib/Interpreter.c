@@ -35,6 +35,15 @@ void Interpreter_Clear(Interpreter *pinterpreter)
 
     pp_context_destroy(&(pinterpreter->theContext));
 
+    /* compat: soltar los #import que usaba este script */
+    for(i = 0; i < pinterpreter->compat_nimports; i++)
+    {
+        ImportNode_Release((ImportNode *)pinterpreter->compat_imports[i]);
+    }
+    free(pinterpreter->compat_imports);
+    pinterpreter->compat_imports = NULL;
+    pinterpreter->compat_nimports = 0;
+
     StackedSymbolTable_Clear(&(pinterpreter->theSymbolTable));
     Parser_Clear(&(pinterpreter->theParser));
     if(pinterpreter->theInstructionList.solidlist)
@@ -43,8 +52,16 @@ void Interpreter_Clear(Interpreter *pinterpreter)
         for(i = 0; i < size; i++)
         {
             Instruction_Clear(pinterpreter->theInstructionList.solidlist[i]);
-            free((void *)pinterpreter->theInstructionList.solidlist[i]);
+            if(!pinterpreter->compat_slab)
+            {
+                free((void *)pinterpreter->theInstructionList.solidlist[i]);
+            }
             pinterpreter->theInstructionList.solidlist[i] = NULL;
+        }
+        if(pinterpreter->compat_slab)
+        {
+            free(pinterpreter->compat_slab);
+            pinterpreter->compat_slab = NULL;
         }
     }
     else
@@ -449,6 +466,10 @@ HRESULT Interpreter_CompileInstructions(Interpreter *pinterpreter)
             return E_FAIL;    // ImportCache should print out the error message
         }
         List_InsertAfter(&(pinterpreter->theImportList), pImport, pLabel);
+        /* compat: apuntar la referencia para poder liberar la cache de #import */
+        pinterpreter->compat_imports = realloc(pinterpreter->compat_imports, sizeof(void *) * (pinterpreter->compat_nimports + 1));
+        pinterpreter->compat_imports[pinterpreter->compat_nimports++] = pImport;
+        ImportNode_AddRef(pImport);
         List_GotoNext(&(pinterpreter->theContext.imports));
     }
 
@@ -948,6 +969,26 @@ HRESULT Interpreter_CompileInstructions(Interpreter *pinterpreter)
             }
         }
     }
+
+#ifdef DC
+    /* compat: todas las instrucciones en un solo bloque (miles de malloc sueltos menos).
+       Solo se referencian a traves de solidlist, asi que se pueden mover. */
+    if(SUCCEEDED(hr) && size > 0 && pinterpreter->theInstructionList.solidlist && !pinterpreter->compat_slab)
+    {
+        Instruction *slab = (Instruction *)malloc(sizeof(Instruction) * size);
+        if(slab)
+        {
+            for(i = 0; i < size; i++)
+            {
+                Instruction *old = (Instruction *)pinterpreter->theInstructionList.solidlist[i];
+                slab[i] = *old;
+                free(old);
+                pinterpreter->theInstructionList.solidlist[i] = &slab[i];
+            }
+            pinterpreter->compat_slab = slab;
+        }
+    }
+#endif
 
     return hr;
 }

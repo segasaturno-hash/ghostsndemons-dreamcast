@@ -26,6 +26,7 @@ struct ImportNode
 {
     Interpreter interpreter;
     List functions; // values are Instruction**; names are function names
+    int refs;       // compat: scripts compilados que lo usan
 };
 
 List imports; // values are ImportNode*; names are lowercased, forward-slashed paths
@@ -255,14 +256,69 @@ ImportNode *ImportCache_ImportFile(const char *path)
 
     // otherwise, create a new node for this file, add it to the cache, and return it
     node = malloc(sizeof(ImportNode));
+    node->refs = 0;
+#ifdef DC
+    {
+        extern int compat_mem_now(void);
+        int compat_m0 = compat_mem_now();
+#endif
     if(FAILED(ImportNode_Init(node, path2)))
     {
         free(node);
         return NULL;
     }
+#ifdef DC
+        printf("  #import compilado '%s': %d instrucciones, %d KB\n", path2,
+               List_GetSize(&node->interpreter.theInstructionList), (compat_mem_now() - compat_m0) / 1024);
+    }
+#endif
     List_GotoLast(&imports);
     List_InsertAfter(&imports, node, path2);
     return node;
+}
+
+/* compat: referencias */
+void ImportNode_AddRef(ImportNode *node)
+{
+    if(node) node->refs++;
+}
+
+void ImportNode_Release(ImportNode *node)
+{
+    if(node && node->refs > 0) node->refs--;
+}
+
+int ImportCache_Count(void)
+{
+    return List_GetSize(&imports);
+}
+
+/* libera los ficheros importados que ya no usa ningun script; devuelve cuantos */
+int ImportCache_GC(void)
+{
+    int i, size, freed = 0, found;
+    do
+    {
+        found = 0;
+        List_Reset(&imports);
+        size = List_GetSize(&imports);
+        for(i = 0; i < size; i++)
+        {
+            ImportNode *node = (ImportNode *)List_Retrieve(&imports);
+            if(node->refs <= 0)
+            {
+                ImportNode_Clear(node);     /* suelta a su vez sus propios #import */
+                free(node);
+                List_Remove(&imports);
+                freed++;
+                found = 1;
+                break;
+            }
+            List_GotoNext(&imports);
+        }
+    }
+    while(found);
+    return freed;
 }
 
 /**

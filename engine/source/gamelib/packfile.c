@@ -65,7 +65,9 @@ static const size_t USED_FLAG = (((size_t) 1) << ((sizeof(size_t) * 8) - 1));
 // cacheblocks must be 255 or less!
 //
 #define CACHEBLOCKSIZE (32768)
-#ifndef OPENDINGUX
+#if DC
+#define CACHEBLOCKS    (32)   /* 1 MB de VRAM: el resto para las capas */
+#elif !defined(OPENDINGUX)
 #define CACHEBLOCKS    (96)
 #else
 #define CACHEBLOCKS    (8)
@@ -349,8 +351,236 @@ int getFreeHandle(void)
 }
 
 
+#ifdef DC
+/* ---- DC: acceso directo al pak (sin la cache de bloques en VRAM) ---------------------------
+   El indice del pak ya esta en RAM (pak_header). Al abrir un fichero de hasta DC_WHOLE_MAX se lee
+   ENTERO con una sola lectura a un bufer en RAM; leer y moverse dentro es copiar memoria. Los mas
+   grandes (musica) se leen a trozos segun se piden. */
+#define DC_WHOLE_MAX (512 * 1024)
+void makefilenamecache(void);
+typedef struct
+{
+    int used;
+    unsigned char *buf;     /* NULL = se lee del disco a trozos */
+    int start, size, pos;
+} dc_pf;
+static dc_pf dcpf[MAXPACKHANDLES];
+int dc_pak_direct = 0;
+
+/* Indice de nombres compacto: tabla hash de posiciones dentro de pak_header (que ya esta en RAM).
+   Sustituye a la List de OpenBOR (un nodo + copia del nombre por fichero, ~300 KB) por 4 bytes por hueco.
+   Hueco = posicion+1 (0 = vacio). Los nombres se normalizan al vuelo (minusculas, '\\' -> '/'). */
+static unsigned int *dc_ntab = NULL;
+static unsigned int dc_nmask = 0;
+int dc_ntab_bytes = 0;
+static unsigned int dc_namehash(const char *s)
+{
+    unsigned int h = 2166136261u;
+    while(*s) { h ^= (unsigned char)tolowerOneChar(s); h *= 16777619u; s++; }
+    return h;
+}
+static int dc_nameeq(const char *hdr, const char *t)    /* t ya normalizado */
+{
+    while(*hdr && *t) { if(tolowerOneChar(hdr) != *t) return 0; hdr++; t++; }
+    return *hdr == *t;
+}
+static void dc_build_names(void)
+{
+    ptrdiff_t hpos = 0;
+    unsigned int n = 0, sz = 1;
+    while(hpos + 12 < pak_headersize) { n++; hpos += readlsb32(pak_header + hpos); }
+    while(sz < n * 2) sz <<= 1;
+    dc_ntab = calloc(sz, sizeof(unsigned int));
+    if(!dc_ntab) return;
+    dc_nmask = sz - 1;
+    dc_ntab_bytes = sz * sizeof(unsigned int);
+    for(hpos = 0; hpos + 12 < pak_headersize; hpos += readlsb32(pak_header + hpos))
+    {
+        unsigned int i = dc_namehash((char *)pak_header + hpos + 12) & dc_nmask;
+        while(dc_ntab[i]) i = (i + 1) & dc_nmask;
+        dc_ntab[i] = (unsigned int)hpos + 1;
+    }
+    printf("pak: indice de nombres %u ficheros, %d KB\n", n, dc_ntab_bytes / 1024);
+}
+static long dc_findhpos(const char *filename)
+{
+    char target[256];
+    unsigned int i;
+    if(!dc_ntab) dc_build_names();
+    if(!dc_ntab) return -1;
+    strncpy(target, filename, 255);
+    target[255] = 0;
+    fnlc(target);
+    for(i = dc_namehash(target) & dc_nmask; dc_ntab[i]; i = (i + 1) & dc_nmask)
+        if(dc_nameeq((char *)pak_header + dc_ntab[i] - 1 + 12, target))
+            return (long)dc_ntab[i] - 1;
+    return -1;
+}
+
+static int dc_lookup(const char *filename, int *start, int *size)
+{
+    long hpos = dc_findhpos(filename);
+    if(hpos < 0) return 0;
+    *start = readlsb32(pak_header + hpos + 4);
+    *size = readlsb32(pak_header + hpos + 8);
+    return 1;
+}
+
+extern unsigned long long compat_phase_us[8];
+extern unsigned long long timer_us_gettime64(void);
+int dc_rawreads = 0;
+static int dc_rawread(int at, void *dst, int len)
+{
+    int done = 0, r;
+    unsigned long long t0 = timer_us_gettime64();
+    dc_rawreads++;
+    if(lseek(pakfd, at, SEEK_SET) < 0) return -1;
+    while(done < len)
+    {
+        r = read(pakfd, (char *)dst + done, len - done);
+        if(r <= 0) break;
+        done += r;
+    }
+    compat_phase_us[6] += timer_us_gettime64() - t0;   /* lectura real del GD */
+    return done;
+}
+
+/* cache en RAM de ficheros pequenos por posicion en el pak: lo que se lee muchas veces (scripts
+   incluidos por todos los modelos, sonidos comunes...) solo pasa una vez por el GD */
+#define DC_FC_MAXFILE (32 * 1024)
+#define DC_FC_BUDGET  (384 * 1024)
+#define DC_FC_SLOTS   96
+typedef struct { int start, size; unsigned uses, last; unsigned char *data; } dc_fc_t;
+static dc_fc_t dcfc[DC_FC_SLOTS];
+static int dc_fc_bytes = 0;
+static unsigned dc_fc_clock = 0;
+int dc_fc_hits = 0, dc_fc_miss = 0;
+
+static void dc_fc_put(int start, const unsigned char *src, int size)
+{
+    int i, victim = -1;
+    if(size <= 0 || size > DC_FC_MAXFILE) return;
+    /* hace falta sitio: fuera los menos usados recientemente */
+    while(1)
+    {
+        int free_slot = -1;
+        victim = -1;
+        for(i = 0; i < DC_FC_SLOTS; i++)
+        {
+            if(!dcfc[i].data) { if(free_slot < 0) free_slot = i; continue; }
+            if(victim < 0 || dcfc[i].last < dcfc[victim].last) victim = i;
+        }
+        if(free_slot >= 0 && dc_fc_bytes + size <= DC_FC_BUDGET)
+        {
+            dcfc[free_slot].data = malloc(size);
+            if(!dcfc[free_slot].data) return;
+            memcpy(dcfc[free_slot].data, src, size);
+            dcfc[free_slot].start = start;
+            dcfc[free_slot].size = size;
+            dcfc[free_slot].uses = 1;
+            dcfc[free_slot].last = ++dc_fc_clock;
+            dc_fc_bytes += size;
+            return;
+        }
+        if(victim < 0) return;
+        dc_fc_bytes -= dcfc[victim].size;
+        free(dcfc[victim].data);
+        memset(&dcfc[victim], 0, sizeof(dcfc[victim]));
+    }
+}
+
+static int dc_fcache_get(int start, unsigned char *dst, int size)
+{
+    int i;
+    if(size > DC_FC_MAXFILE) return 0;
+    for(i = 0; i < DC_FC_SLOTS; i++)
+    {
+        if(dcfc[i].data && dcfc[i].start == start && dcfc[i].size == size)
+        {
+            memcpy(dst, dcfc[i].data, size);
+            dcfc[i].uses++;
+            dcfc[i].last = ++dc_fc_clock;
+            dc_fc_hits++;
+            return 1;
+        }
+    }
+    dc_fc_miss++;
+    if(dc_rawread(start, dst, size) != size) return 0;
+    dc_fc_put(start, dst, size);
+    return 1;
+}
+
+int openPackfileDC(const char *filename, const char *packfilename)
+{
+    int h, start, size;
+    (void)packfilename;
+    if(!dc_lookup(filename, &start, &size)) return -1;
+    for(h = 0; h < MAXPACKHANDLES && dcpf[h].used; h++);
+    if(h >= MAXPACKHANDLES) { printf("no free handles\n"); return -1; }
+    dcpf[h].used = 1;
+    dcpf[h].start = start;
+    dcpf[h].size = size;
+    dcpf[h].pos = 0;
+    dcpf[h].buf = NULL;
+    if(size <= DC_WHOLE_MAX)
+    {
+        dcpf[h].buf = malloc(size > 0 ? size : 1);
+        if(dcpf[h].buf && !dc_fcache_get(start, dcpf[h].buf, size) && dc_rawread(start, dcpf[h].buf, size) != size)
+        {
+            free(dcpf[h].buf);
+            dcpf[h].buf = NULL;     /* sin RAM o fallo: a trozos */
+        }
+    }
+    return h;
+}
+
+int readPackfileDC(int h, void *buf, int len)
+{
+    if(h < 0 || h >= MAXPACKHANDLES || !dcpf[h].used || len < 0) return -1;
+    if(len > dcpf[h].size - dcpf[h].pos) len = dcpf[h].size - dcpf[h].pos;
+    if(len <= 0) return 0;
+    if(dcpf[h].buf) memcpy(buf, dcpf[h].buf + dcpf[h].pos, len);
+    else if((len = dc_rawread(dcpf[h].start + dcpf[h].pos, buf, len)) < 0) return -1;
+    dcpf[h].pos += len;
+    return len;
+}
+
+int seekPackfileDC(int h, int offset, int whence)
+{
+    if(h < 0 || h >= MAXPACKHANDLES || !dcpf[h].used) return -1;
+    switch(whence)
+    {
+    case 0: dcpf[h].pos = offset; break;
+    case 1: dcpf[h].pos += offset; break;
+    case 2: dcpf[h].pos = dcpf[h].size + offset; break;
+    default: return -1;
+    }
+    if(dcpf[h].pos < 0) dcpf[h].pos = 0;
+    if(dcpf[h].pos > dcpf[h].size) dcpf[h].pos = dcpf[h].size;
+    return dcpf[h].pos;
+}
+
+int closePackfileDC(int h)
+{
+    if(h < 0 || h >= MAXPACKHANDLES || !dcpf[h].used) return -1;
+    free(dcpf[h].buf);
+    memset(&dcpf[h], 0, sizeof(dcpf[h]));
+    return 0;
+}
+#endif
+
 void packfile_mode(int mode)
 {
+#ifdef DC
+    if(dc_pak_direct)
+    {
+        pOpenPackfile = openPackfileDC;
+        pReadPackfile = readPackfileDC;
+        pSeekPackfile = seekPackfileDC;
+        pClosePackfile = closePackfileDC;
+        return;
+    }
+#endif
     if(!mode)
     {
 #ifdef DC
@@ -627,6 +857,9 @@ void freefilenamecache(void)
     Node *n;
     size_t count = 0;
     size_t total = 0;
+#ifdef DC
+    if(dc_ntab) { free(dc_ntab); dc_ntab = NULL; dc_nmask = 0; dc_ntab_bytes = 0; }
+#endif
     if(filenamelist)
     {
         if(printFileUsageStatistics)
@@ -683,6 +916,14 @@ int openreadaheadpackfile(const char *filename, const char *packfilename, int re
         }
     }
 
+#ifdef DC
+    {
+        long h = dc_findhpos(filename);
+        (void)n; (void)target;
+        if(h < 0) return -1;
+        hpos = (size_t)h;
+    }
+#else
     if(!filenamelist)
     {
         makefilenamecache();
@@ -699,6 +940,7 @@ int openreadaheadpackfile(const char *filename, const char *packfilename, int re
 
     hpos = (size_t) n->value & ~USED_FLAG;
     n->value = (void *) (((size_t) n->value) | USED_FLAG);
+#endif
 
     // find a free vfd
     for(vfd = 0; vfd < MAXPACKHANDLES; vfd++) if(!pak_vfdexists[vfd])
@@ -735,7 +977,24 @@ int openPackfileCached(const char *filename, const char *packfilename)
 
 /////////////////////////////////////////////////////////////////////////////
 
+#ifdef DC
+extern unsigned long long compat_phase_us[8];
+extern unsigned long long timer_us_gettime64(void);
+static int readpackfile_real(int handle, void *buf, int len);
 int readpackfile(int handle, void *buf, int len)
+{
+    unsigned long long t0 = timer_us_gettime64();
+    int r = readpackfile_real(handle, buf, len);
+    compat_phase_us[5] += timer_us_gettime64() - t0;
+    return r;
+}
+#define COMPAT_REAL_5
+#endif
+#ifdef DC
+static int readpackfile_real(int handle, void *buf, int len)
+#else
+int readpackfile(int handle, void *buf, int len)
+#endif
 {
     return pReadPackfile(handle, buf, len);
 }
@@ -874,6 +1133,9 @@ int readpackfileblocking(int fd, void *buf, int len, int blocking)
 
 int readpackfile_noblock(int handle, void *buf, int len)
 {
+#ifdef DC
+    if(dc_pak_direct) return readPackfileDC(handle, buf, len);
+#endif
     return readpackfileblocking(handle, buf, len, 0);
 }
 
@@ -1365,6 +1627,17 @@ int pak_init()
     {
         pak_vfdexists[i] = 0;
     }
+#ifdef DC
+    /* acceso directo: ni cache de bloques ni VRAM para ella */
+    dc_pak_direct = 1;
+    pOpenPackfile = openPackfileDC;
+    pReadPackfile = readPackfileDC;
+    pSeekPackfile = seekPackfileDC;
+    pClosePackfile = closePackfileDC;
+    pak_initialized = 1;
+    printf("pak: acceso directo (sin cache de bloques)\n");
+    return 1;
+#endif
     // finally, initialize the filecache
     filecache_init(pakfd, (paksize + 0x7FF) / 0x800, CACHEBLOCKSIZE, CACHEBLOCKS, MAXPACKHANDLES);
     pak_initialized = 1;
@@ -1375,6 +1648,13 @@ int pak_init()
 
 int packfileeof(int handle)
 {
+#ifdef DC
+    if(dc_pak_direct)
+    {
+        if(handle < 0 || handle >= MAXPACKHANDLES || !dcpf[handle].used) return -1;
+        return dcpf[handle].pos >= dcpf[handle].size;
+    }
+#endif
     if(!pak_isvalidhandle(handle))
     {
         return -1;

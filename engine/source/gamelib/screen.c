@@ -66,6 +66,9 @@ void copyscreen(s_screen *dest, s_screen *src)
     int width = src->width;
     int height = src->height;
     int pixelformat = src->pixelformat;
+#ifdef DC
+    { extern int dc_overlay_dirty; dc_overlay_dirty = 1; }
+#endif
 
     if(pixelformat != dest->pixelformat)
     {
@@ -107,6 +110,9 @@ void clearscreen(s_screen *s)
         return;
     }
     memset(s->data, 0, s->width * s->height * pixelbytes[(int)s->pixelformat]);
+#ifdef DC
+    { extern int dc_overlay_dirty; dc_overlay_dirty = 1; }
+#endif
 }
 
 // Screen copy function with offset options. Supports clipping.
@@ -570,6 +576,9 @@ static void _putscreen(s_screen *dest, s_screen *src, int x, int y, s_drawmethod
 void putscreen(s_screen *dest, s_screen *src, int x, int y, s_drawmethod *drawmethod)
 {
     int xrepeat, yrepeat, xspan, yspan, i, j, dx, dy;
+#ifdef DC
+    { extern int dc_overlay_dirty; dc_overlay_dirty = 1; }
+#endif
 
     drawmethod_global_init(drawmethod);
 
