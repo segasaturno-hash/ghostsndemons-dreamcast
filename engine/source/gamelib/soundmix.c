@@ -72,7 +72,10 @@ static void compat_aica_ready(void)
    del juego solo deja ordenes. */
 #include <dc/sound/stream.h>
 #include <kos/thread.h>
-#define LFX_MAX 2
+/* KOS admite 4 streams; la musica usa 1: los 3 restantes son para efectos largos. Ningun sonido del juego se
+   pide en bucle (las 98 llamadas a playsample de los scripts pasan bucle = 0: tools/loopfx.py), asi que
+   aqui no se hace bucle: una peticion de bucle suena una vez (contado en compat_lfx_noloop). */
+#define LFX_MAX 3
 #define LFX_BUF 16384
 typedef struct
 {
@@ -81,10 +84,12 @@ typedef struct
     snd_stream_hnd_t h;
     const unsigned char *data;
     int bytes, pos, loop, freq, vol, pan, tail;
+    unsigned long long started; /* para elegir el mas antiguo al sustituir */
+    int owner;                  /* canal del motor (vchannel) que lo usa */
 } lfx_t;
-static lfx_t lfx[LFX_MAX] = { { 0, 0, -1 }, { 0, 0, -1 } };
+static lfx_t lfx[LFX_MAX] = { { 0, 0, -1 }, { 0, 0, -1 }, { 0, 0, -1 } };
 static unsigned char lfx_buf[LFX_MAX][LFX_BUF] __attribute__((aligned(32)));
-int compat_lfx_plays = 0, compat_lfx_busy = 0;
+int compat_lfx_plays = 0, compat_lfx_busy = 0, compat_lfx_replaced = 0, compat_lfx_noloop = 0;
 
 static void *lfx_cb(snd_stream_hnd_t hnd, int need, int *got)
 {
@@ -144,13 +149,15 @@ void compat_aica_poll(void)
     }
 }
 
-/* ordena parar un stream y espera a que el hilo de sonido lo haga (antes de soltar sus datos) */
+/* ordena parar un stream y espera SIEMPRE a que el hilo de sonido lo confirme (antes de soltar sus datos o
+   reutilizarlo). Solo hay estado != 0 si el hilo ya lo arranco, asi que el hilo existe y respondera. */
 static void lfx_stop_wait(int i)
 {
-    int t;
-    if(i < 0 || i >= LFX_MAX || !lfx[i].state) return;
+    if(i < 0 || i >= LFX_MAX) return;
+    if(lfx[i].cmd == 1 && !lfx[i].state) { lfx[i].cmd = 0; return; }    /* aun no arrancado: se anula */
+    if(!lfx[i].state) return;
     lfx[i].cmd = 2;
-    for(t = 0; t < 50 && lfx[i].cmd; t++) thd_sleep(2);
+    while(lfx[i].cmd || lfx[i].state) thd_sleep(2);
 }
 #endif
 
@@ -1117,12 +1124,32 @@ int sound_play_sample(int samplenum, unsigned int priority, int lvolume, int rvo
         /* efecto largo: a un stream ADPCM libre (si los dos estan ocupados, no suena: contado) */
         samplestruct *sm = &soundcache[samplenum].sample;
         int s, vol = (lvolume > rvolume ? lvolume : rvolume) * 255 / MAXVOLUME;
+        if(loop)
+        {
+            compat_lfx_noloop++;        /* sin cuerpo de bucle: suena una vez */
+            loop = 0;
+        }
         for(s = 0; s < LFX_MAX; s++) if(!lfx[s].state && !lfx[s].cmd) break;
         if(s >= LFX_MAX)
         {
-            compat_lfx_busy++;
-            return -1;
+            /* los tres ocupados: se sustituye el mas antiguo que no este en bucle (nunca un ambiente) */
+            int k, best = -1;
+            for(k = 0; k < LFX_MAX; k++)
+                if(!lfx[k].loop && (best < 0 || lfx[k].started < lfx[best].started)) best = k;
+            if(best < 0)
+            {
+                compat_lfx_busy++;
+                return -1;
+            }
+            if(lfx[best].owner >= 0 && lfx[best].owner < max_channels && vchannel[lfx[best].owner].aica == 2 &&
+               vchannel[lfx[best].owner].aica_chn == best)
+                vchannel[lfx[best].owner].active = 0;
+            lfx_stop_wait(best);
+            compat_lfx_replaced++;
+            s = best;
         }
+        lfx[s].started = timer_ms_gettime64();
+        lfx[s].owner = channel;
         lfx[s].data = (const unsigned char *)sm->sampleptr;
         lfx[s].bytes = sm->soundlen / 2;
         lfx[s].loop = loop;
