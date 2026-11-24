@@ -4315,8 +4315,76 @@ void load_layer(char *filename, char *maskfilename, int index)
 }
 
 
+#ifdef DC
+/* Sprite sin pixeles para un fotograma con textura nativa residente (dc/dcsprites.c): no se lee ni se
+   descodifica el PNG. Lleva tamano, recorte y pivote, y un RLE vacio valido (todas las filas
+   transparentes) por si algun camino por software lo recorre: no pinta nada. Si alguna vez hace falta la
+   ruta antigua, dcsprites descodifica el PNG en ese momento (contado). */
+long compat_stub_bytes = 0, compat_stub_count = 0;
+static s_sprite *compat_nat_stub(int f, int cx, int cy, int pixfmt, int *clipl, int *clipt, int *fw, int *fh)
+{
+    s_sprite *s;
+    int y, *linetab;
+    size_t size;
+    unsigned char *d;
+    dc_nat_geom(f, fw, fh, clipl, clipt);
+    size = offsetof(s_sprite, data) + 4 * (*fh) + (*fh) + 16;
+    s = (s_sprite *)malloc(size);
+    if(!s) return NULL;
+    memset(s, 0, size);
+    s->magic = sprite_magic;
+    s->centerx = cx;
+    s->centery = cy;
+    s->offsetx = *clipl;
+    s->offsety = *clipt;
+    s->srcwidth = *fw;
+    s->srcheight = *fh;
+    s->width = *fw;
+    s->height = *fh;
+    s->pixelformat = pixfmt;
+    s->mask = NULL;
+    s->palette = NULL;
+    linetab = (int *)s->data;
+    d = (unsigned char *)(linetab + *fh);
+    for(y = 0; y < *fh; y++)
+    {
+        d[y] = 0xFF;                                    /* fila vacia */
+        linetab[y] = (int)((size_t)(d + y) - (size_t)(linetab + y));
+    }
+    compat_stub_bytes += size;
+    compat_stub_count++;
+    return s;
+}
+
+static s_sprite *compat_loadsprite_wh(char *filename, int *width, int *height);
+s_sprite *compat_loadsprite_full(char *filename)
+{
+    return compat_loadsprite_wh(filename, NULL, NULL);
+}
 s_sprite *loadsprite2(char *filename, int *width, int *height)
 {
+    int f = (!width && !height) ? dc_nat_find(filename) : -1;
+    if(f >= 0)
+    {
+        int clipl, clipt, fw, fh;
+        s_sprite *s = compat_nat_stub(f, 0, 0, pixelformat, &clipl, &clipt, &fw, &fh);
+        if(s)
+        {
+            s->centerx = -clipl;
+            s->centery = -clipt;
+            dc_nat_attach(filename, s, clipl, clipt, 1);
+            return s;
+        }
+    }
+    return compat_loadsprite_wh(filename, width, height);
+}
+/* la carga de siempre (descodifica el PNG) */
+static s_sprite *compat_loadsprite_wh(char *filename, int *width, int *height)
+{
+#else
+s_sprite *loadsprite2(char *filename, int *width, int *height)
+{
+#endif
     size_t size;
     s_bitmap *bitmap = NULL;
     s_sprite *sprite = NULL;
@@ -4498,6 +4566,39 @@ int loadsprite(char *filename, int ofsx, int ofsy, int bmpformat)
         }
     }
 
+#ifdef DC
+    /* fotograma con textura nativa residente: sin leer ni descodificar el PNG */
+    if(!toshare && bmpformat == PIXEL_8)
+    {
+        int f = dc_nat_find(filename);
+        if(f >= 0)
+        {
+            int fw, fh;
+            s_sprite *st = compat_nat_stub(f, 0, 0, bmpformat, &clipl, &clipt, &fw, &fh);
+            if(st)
+            {
+                st->centerx = ofsx - clipl;
+                st->centery = ofsy - clipt;
+                len = strlen(filename);
+                curr = malloc(sizeof(*curr));
+                curr->sprite = st;
+                curr->filename = malloc(len + 1);
+                if(curr == NULL || curr->filename == NULL) shutdown(1, "loadsprite() Out of memory!\n");
+                memcpy(curr->filename, filename, len);
+                curr->filename[len] = 0;
+                curr->next = sprite_list;
+                sprite_list = curr;
+                prepare_sprite_map(sprites_loaded + 1);
+                sprite_map[sprites_loaded].node = sprite_list;
+                sprite_map[sprites_loaded].centerx = ofsx - clipl;
+                sprite_map[sprites_loaded].centery = ofsy - clipt;
+                dc_nat_attach(filename, st, clipl, clipt, 1);
+                ++sprites_loaded;
+                return sprites_loaded - 1;
+            }
+        }
+    }
+#endif
     if(toshare)
     {
         prepare_sprite_map(sprites_loaded + 1);
@@ -4552,7 +4653,7 @@ int loadsprite(char *filename, int ofsx, int ofsy, int bmpformat)
     sprite_list->sprite->srcheight = bitmap->height;
 #ifdef DC
     dc_prep_attach(filename, sprite_list->sprite, clipl, clipt, bitmap->width, bitmap->height);
-    dc_nat_attach(filename, sprite_list->sprite, clipl, clipt);
+    dc_nat_attach(filename, sprite_list->sprite, clipl, clipt, 0);
 #endif
     freebitmap(bitmap);
     ++sprites_loaded;
@@ -5281,7 +5382,28 @@ void cache_model_sprites(s_model *m, int ld)
 }
 
 // Unload single model from memory
+#ifdef DC
+/* medicion: lo que libera cada modelo frente a lo que ocupo al cargarse (lo que se queda retenido) */
+long compat_load_bytes[1024];
+long compat_largest_free(void);
+static int free_model_real(s_model *model);
 int free_model(s_model *model)
+{
+    struct mallinfo a = mallinfo(), b;
+    char nm[40];
+    int idx = model ? model->index : -1, r;
+    snprintf(nm, sizeof(nm), "%s", model && model->name ? model->name : "?");
+    r = free_model_real(model);
+    b = mallinfo();
+    printf("   [libera %s] %d KB de %ld KB al cargar; monton %d KB, libre dentro %d KB en %d trozos\n", nm,
+           (int)(a.uordblks - b.uordblks) / 1024, (idx >= 0 && idx < 1024) ? compat_load_bytes[idx] / 1024 : -1L,
+           (int)b.uordblks / 1024, (int)b.fordblks / 1024, (int)b.ordblks);
+    return r;
+}
+static int free_model_real(s_model *model)
+#else
+int free_model(s_model *model)
+#endif
 {
     int i;
     if(!model)
@@ -7356,6 +7478,10 @@ long compat_sound_bytes = 0;
 /* compat-cleanlevel: modelos cargados durante el arranque (se conservan entre niveles) */
 #define COMPAT_KEEPMAX 1024
 static char compat_keep[COMPAT_KEEPMAX];
+/* compat-sub: cargados durante el nivel por un script o como submodelo (coffd de coff, zhead de zombie...):
+   no aparecen en los spawns, asi que los cambios de tramo no deben liberarlos (se recargaban) */
+static char compat_sub[COMPAT_KEEPMAX];
+static int compat_loading_keep = 0;     /* >0: lo que se carga ahora queda residente entre niveles */
 static s_model *load_cached_model_real(char *name, char *owner, char unload);
 s_model *load_cached_model(char *name, char *owner, char unload)
 {
@@ -7383,9 +7509,26 @@ s_model *load_cached_model(char *name, char *owner, char unload)
 #endif
     if(m && !startup_done && m->index >= 0 && m->index < COMPAT_KEEPMAX) compat_keep[m->index] = 1;
 #ifdef DC
+    if(m && startup_done && m->index >= 0 && m->index < COMPAT_KEEPMAX)
+    {
+        if(compat_loading_keep)
+        {
+            compat_keep[m->index] = 1;
+            update_model_loadflag(m, 0);        /* no se libera al acabar el nivel */
+        }
+        else if(owner && strcmp(owner, "precarga") && strcmp(owner, "medicion"))
+        {
+            compat_sub[m->index] = 1;
+        }
+    }
+#endif
+#ifdef DC
     b = mallinfo();
-    printf("  [%s] %d KB (sprites %ld: %ld KB) (sonido %ld KB) -> monton %d KB\n", name, (int)(b.uordblks - a.uordblks) / 1024,
-           compat_sprite_count - sc, (compat_sprite_bytes - sb) / 1024, (compat_sound_bytes - sn) / 1024, (int)b.uordblks / 1024);
+    if(m && m->index >= 0 && m->index < 1024) compat_load_bytes[m->index] = (long)b.uordblks - (long)a.uordblks;
+    printf("  [%s] %d KB (sprites %ld: %ld KB) (sonido %ld KB) -> monton %d KB, libre dentro %d KB en %d trozos\n",
+           name, (int)(b.uordblks - a.uordblks) / 1024,
+           compat_sprite_count - sc, (compat_sprite_bytes - sb) / 1024, (compat_sound_bytes - sn) / 1024, (int)b.uordblks / 1024,
+           (int)b.fordblks / 1024, (int)b.ordblks);
     printf("      scripts: variables %ld KB, texto %ld KB, compilado %ld KB\n", (compat_scr_bytes[0] - s0) / 1024,
            (compat_scr_bytes[1] - s1) / 1024, (compat_scr_bytes[2] - s2) / 1024);
 #endif
@@ -12574,6 +12717,20 @@ static int compat_defer_models(void)
    unico corte que libera lo que ya no sale y precarga el tramo siguiente. */
 static int compat_seg_next = 0;
 
+/* mayor bloque que se puede reservar ahora mismo (hueco libre o lo que aun puede crecer el monton) */
+long compat_largest_free(void)
+{
+    long lo = 0, hi = 8L * 1024 * 1024;
+    while(hi - lo > 1024)
+    {
+        long mid = (lo + hi) / 2;
+        void *p = malloc(mid);
+        if(p) { free(p); lo = mid; }
+        else hi = mid;
+    }
+    return lo;
+}
+
 static long compat_free_ram(void)
 {
     struct mallinfo mi = mallinfo();
@@ -12648,6 +12805,7 @@ static int compat_free_unneeded(int from, int to)
         m = model_cache[c].model;
         if(!m || need[c] || model_cache[c].loadflag || m->type == TYPE_PLAYER) continue;
         if(c < COMPAT_KEEPMAX && compat_keep[c]) continue;
+        /* (compat_sub marca lo lanzado por scripts; conservarlo entre tramos agoto la RAM: medido, revertido) */
         if(compat_model_alive(m)) continue;
         if(m->unload & 2) cache_model_sprites(m, 0);
         free_model(m);
@@ -12708,6 +12866,27 @@ static void compat_load_core(void)
     }
     printf("Nucleo residente: %d modelos, %ld KB, %d ms\n", n, (long)(mallinfo().uordblks - m0) / 1024,
            (int)(timer_ms_gettime64() - t0));
+}
+
+/* compat-players: modelos de jugador que el juego cambia por script (Arthur -> Arthur2 con armadura).
+   Se cargan en la pantalla de carga de las fases, antes de la precarga, con todo lo que arrastran,
+   y quedan residentes: antes se cargaban bajo demanda al empezar (3,3 s) y se liberaban al acabar,
+   y al volver a entrar ya no cabian en el monton troceado (fallo de memoria). */
+static const char *compat_player_models[] = { "Arthur2", NULL };
+static void compat_load_players(void) __attribute__((unused));
+static void compat_load_players(void)
+{
+    int i, idx;
+    memset(compat_sub, 0, sizeof(compat_sub));         /* nivel nuevo: lo lanzado por scripts empieza de cero */
+    if(!level || !level->name || strncasecmp(level->name, "data/levels/st", 14)) return;
+    for(i = 0; compat_player_models[i]; i++)
+    {
+        idx = get_cached_model_index((char *)compat_player_models[i]);
+        if(idx < 0 || model_cache[idx].model) continue;
+        compat_loading_keep++;
+        load_cached_model(model_cache[idx].name, "jugador", 0);
+        compat_loading_keep--;
+    }
 }
 
 static int compat_measured = 0;
@@ -12777,6 +12956,8 @@ static void compat_segment_switch(int from)
 {
     unsigned long long t0 = timer_ms_gettime64();
     int n = 0, freed, b;
+    struct mallinfo compat_seg_m0 = mallinfo();
+    long compat_seg_big0 = compat_largest_free();
     printf("== Cambio de tramo en el spawn %d de %d\n", from, level->numspawns);
     freed = compat_free_unneeded(from, level->numspawns);       /* lo que ya no sale nunca */
     b = compat_preload_from(from, &n);
@@ -12789,6 +12970,13 @@ static void compat_segment_switch(int from)
     compat_seg_next = b;
     printf("== Tramo: spawns %d-%d, liberados %d, cargados %d, libre %ld KB, %d ms\n",
            from, b - 1, freed, n, compat_free_ram() / 1024, (int)(timer_ms_gettime64() - t0));
+    {
+        struct mallinfo mi = mallinfo();
+        printf("   antes: monton %ld KB, libre dentro %ld KB en %d trozos, hueco mayor %ld KB | despues: monton %d KB, "
+               "libre dentro %d KB en %d trozos, hueco mayor %ld KB\n", compat_seg_m0.uordblks / 1024L, compat_seg_m0.fordblks / 1024L,
+               compat_seg_m0.ordblks, compat_seg_big0 / 1024, (int)mi.uordblks / 1024, (int)mi.fordblks / 1024, (int)mi.ordblks,
+               compat_largest_free() / 1024);
+    }
 }
 #endif
 
@@ -14060,6 +14248,7 @@ void load_level(char *filename)
             compat_measure_level();
         }
         compat_in_levelload = 1;
+        memset(compat_sub, 0, sizeof(compat_sub));
         compat_seg_next = compat_preload_from(0, &n);
         compat_in_levelload = 0;
         printf("Precargados %d modelos: primer tramo spawns 0-%d de %d (libre %ld KB)\n",

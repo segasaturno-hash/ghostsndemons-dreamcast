@@ -44,6 +44,7 @@ static unsigned frame_no = 1;
 typedef struct
 {
     unsigned nat, conv, conv_us, conv_kb, scr_conv, scr_us, fb_nomap, fb_fill8, fb_over, writes, wait_us, entries;
+    unsigned late, late_us;             /* sprites vacios descodificados tarde para la ruta antigua */
 } frame_ctr;
 static frame_ctr fc;
 static int warned = 0;
@@ -658,7 +659,11 @@ static short *nat_hash = NULL;          /* nombre -> fotograma */
 #define NAT_HMASK 4095
 /* sprite del motor -> fotograma nativo */
 #define NAT_SMAP 8192
-typedef struct { const void *s; unsigned sig; short f; } nat_smap_t;
+typedef struct { const void *s; unsigned sig; short f; unsigned char stub; } nat_smap_t;
+/* sprites sin pixeles (el PNG no se descodifica porque hay textura nativa): si alguna vez hace falta la
+   ruta antigua, se descodifica entonces (contado) y se guarda aqui */
+static s_sprite **nat_real = NULL;
+extern s_sprite *compat_loadsprite_full(char *filename);
 static nat_smap_t *nat_smap = NULL;
 static unsigned nat_load_us = 0, nat_upload_us = 0, nat_vram = 0, nat_attached = 0, nat_mismatch = 0, nat_unknown = 0;
 
@@ -725,6 +730,7 @@ static void nat_init(void)
     nat_te = calloc(nat_npages, sizeof(tex_entry));
     nat_hash = malloc((NAT_HMASK + 1) * sizeof(short));
     nat_smap = calloc(NAT_SMAP, sizeof(nat_smap_t));
+    nat_real = calloc(nat_nframes, sizeof(s_sprite *));
     buf = memalign(32, 65536);
     if(!nat_pages || !nat_groups || !nat_frames || !nat_names || !nat_te || !nat_hash || !nat_smap || !buf)
     {
@@ -777,15 +783,32 @@ static void nat_init(void)
                  NAT_SMAP * sizeof(nat_smap_t) + nat_npages * sizeof(tex_entry)) / 1024);
 }
 
-void dc_nat_attach(const char *filename, s_sprite *s, int clipl, int clipt)
+/* fotograma nativo por nombre de imagen (-1 si no hay) y su geometria */
+int dc_nat_find(const char *filename)
 {
     unsigned k;
-    int f = -1;
+    nat_init();
+    if(nat_on != 1 || !filename) return -1;
+    for(k = nat_strhash(filename) & NAT_HMASK; nat_hash[k] >= 0; k = (k + 1) & NAT_HMASK)
+        if(nat_streq(filename, nat_names + nat_frames[nat_hash[k]].name)) return nat_hash[k];
+    return -1;
+}
+void dc_nat_geom(int f, int *fw, int *fh, int *clipl, int *clipt)
+{
+    nat_frame_t *fr = &nat_frames[f];
+    *fw = fr->fw; *fh = fr->fh; *clipl = fr->clipl; *clipt = fr->clipt;
+}
+
+static unsigned nat_stubs = 0;
+void dc_nat_attach(const char *filename, s_sprite *s, int clipl, int clipt, int stub)
+{
+    unsigned k;
+    int f;
     nat_init();
     if(nat_on != 1 || !s || s->width <= 0) return;
-    for(k = nat_strhash(filename) & NAT_HMASK; nat_hash[k] >= 0; k = (k + 1) & NAT_HMASK)
-        if(nat_streq(filename, nat_names + nat_frames[nat_hash[k]].name)) { f = nat_hash[k]; break; }
+    f = dc_nat_find(filename);
     if(f < 0) { nat_unknown++; return; }
+    if(stub) nat_stubs++;
     {
         nat_frame_t *fr = &nat_frames[f];
         if(fr->clipl != clipl || fr->clipt != clipt || fr->fw != s->width || fr->fh != s->height)
@@ -798,17 +821,41 @@ void dc_nat_attach(const char *filename, s_sprite *s, int clipl, int clipt)
     nat_smap[k].s = s;
     nat_smap[k].sig = sprite_sig(s);
     nat_smap[k].f = f;
+    nat_smap[k].stub = stub ? 1 : 0;
     nat_attached++;
 }
 
+static int nat_last_stub = 0;
 static nat_frame_t *nat_lookup(s_sprite *s)
 {
     unsigned k;
+    nat_last_stub = 0;
     if(nat_on != 1) return NULL;
     for(k = ((unsigned)(size_t)s * 2654435761u >> 11) & (NAT_SMAP - 1); nat_smap[k].s; k = (k + 1) & (NAT_SMAP - 1))
         if(nat_smap[k].s == s)
-            return nat_smap[k].sig == sprite_sig(s) ? &nat_frames[nat_smap[k].f] : NULL;
+        {
+            if(nat_smap[k].sig != sprite_sig(s)) return NULL;
+            nat_last_stub = nat_smap[k].stub;
+            return &nat_frames[nat_smap[k].f];
+        }
     return NULL;
+}
+
+/* sprite con pixeles para la ruta antigua: el propio, o el descodificado tarde si era un sprite vacio */
+static s_sprite *nat_pixels(s_sprite *s, nat_frame_t *nf, int stub)
+{
+    int f;
+    if(!stub || !nf) return s;
+    f = (int)(nf - nat_frames);
+    if(!nat_real[f])
+    {
+        uint64 t0 = timer_us_gettime64();
+        nat_real[f] = compat_loadsprite_full(nat_names + nf->name);
+        fc.late++;
+        fc.late_us += (unsigned)(timer_us_gettime64() - t0);
+        if(nat_real[f]) nat_real[f]->palette = s->palette;
+    }
+    return nat_real[f] ? nat_real[f] : s;
 }
 
 /* banco para unos colores; devuelve el numero de banco del PVR (PAL4: 0..63, PAL8: 0..3) o -1 */
@@ -932,15 +979,17 @@ typedef struct
 {
     unsigned frame;
     unsigned short ms10, logic10, draw10, nat, conv, conv10, scr, over, entries, writes, loads, load_ms;
+    unsigned short vid10, vwait10, pwait10, rest10;     /* video_copy_screen, pvr_wait_ready, espera paletas, sin atribuir */
     int camx;
 } slow_t;
-#define SLOW_MAX 200
+#define SLOW_MAX 600
 static slow_t slow[SLOW_MAX];
 static int nslow = 0, slow_lost = 0;
 static unsigned st_frames, st_over, st_max_us, st_max_frame, st_nat, st_conv, st_conv_us, st_conv_kb, st_conv_max_us,
-                st_scr, st_fb_nomap, st_fb_fill8, st_fb_over, st_writes, st_wait_max, st_entries_max;
+                st_scr, st_fb_nomap, st_fb_fill8, st_fb_over, st_writes, st_wait_max, st_entries_max, st_late, st_late_us;
 extern int compat_loads_n;
 extern unsigned compat_loads_ms;
+extern unsigned dc_vid_us, dc_vwait_us;
 static int last_loads_n = 0;
 static unsigned last_loads_ms = 0;
 
@@ -952,25 +1001,29 @@ void dc_frame_dump(const char *why)
            st_max_us / 1000, (st_max_us / 100) % 10, st_max_frame, nat_on == 1 ? "NATIVA" : "antigua");
     printf("   sprites nativos dibujados %u; a la ruta antigua: sin fotograma nativo %u, silueta PAL8 %u, sin banco libre %u\n",
            st_nat, st_fb_nomap, st_fb_fill8, st_fb_over);
-    printf("   enlaces al cargar: %u sprites con fotograma nativo, %u sin el (no estan en dcspr.bin), %u con recorte distinto\n",
-           nat_attached, nat_unknown, nat_mismatch);
+    printf("   enlaces al cargar: %u sprites con fotograma nativo (%u sin descodificar el PNG), %u sin el (no estan en dcspr.bin), %u con recorte distinto\n",
+           nat_attached, nat_stubs, nat_unknown, nat_mismatch);
+    printf("   sprites sin pixeles descodificados tarde para la ruta antigua: %u (%u ms)\n", st_late, st_late_us / 1000);
     printf("   conversiones antiguas (primer dibujado): %u, %u ms, %u KB, la peor en un cuadro %u.%u ms; pantallas convertidas %u\n",
            st_conv, st_conv_us / 1000, st_conv_kb, st_conv_max_us / 1000, (st_conv_max_us / 100) % 10, st_scr);
     printf("   paletas: maximo de entradas a la vez %u (de %d libres para sprites), bancos escritos %u, espera al render la peor %u us\n",
            st_entries_max, 1024 - slot_base * 16, st_writes, st_wait_max);
     if(nslow)
-        printf("   cuadro    ms logica dibujo | nativos conv ms  pant desb | entradas escritos | cargas ms | camara\n");
+        printf("   cuadro    ms logica dibujo video espPVR espPal resto | nativos conv ms  pant desb | entradas escritos | cargas ms | camara\n");
     for(i = 0; i < nslow; i++)
     {
         slow_t *s = &slow[i];
-        printf("   %6u %4u.%u %4u.%u %4u.%u | %7u %4u %3u.%u %4u %4u | %8u %8u | %6u %5u | %d\n", s->frame,
+        printf("   %6u %4u.%u %4u.%u %4u.%u %3u.%u %4u.%u %4u.%u %4u.%u | %7u %4u %3u.%u %4u %4u | %8u %8u | %6u %5u | %d\n", s->frame,
                s->ms10 / 10, s->ms10 % 10, s->logic10 / 10, s->logic10 % 10, s->draw10 / 10, s->draw10 % 10,
+               s->vid10 / 10, s->vid10 % 10, s->vwait10 / 10, s->vwait10 % 10, s->pwait10 / 10, s->pwait10 % 10,
+               s->rest10 / 10, s->rest10 % 10,
                s->nat, s->conv, s->conv10 / 10, s->conv10 % 10, s->scr, s->over, s->entries, s->writes, s->loads, s->load_ms, s->camx);
     }
     if(slow_lost) printf("   (%d cuadros lentos mas sin sitio)\n", slow_lost);
     nslow = slow_lost = 0;
     st_frames = st_over = st_max_us = st_max_frame = st_nat = st_conv = st_conv_us = st_conv_kb = st_conv_max_us = 0;
     st_scr = st_fb_nomap = st_fb_fill8 = st_fb_over = st_writes = st_wait_max = st_entries_max = 0;
+    st_late = st_late_us = 0;
 }
 
 /* video.c (dc_prof_mark 0): fin de un cuadro */
@@ -990,6 +1043,7 @@ void dc_frame_end(unsigned frame_us, unsigned logic_us, unsigned draw_us)
     if(fc.conv_us > st_conv_max_us) st_conv_max_us = fc.conv_us;
     st_scr += fc.scr_conv; st_fb_nomap += fc.fb_nomap; st_fb_fill8 += fc.fb_fill8; st_fb_over += fc.fb_over;
     st_writes += fc.writes;
+    st_late += fc.late; st_late_us += fc.late_us;
     if(fc.wait_us > st_wait_max) st_wait_max = fc.wait_us;
     if(fc.entries > st_entries_max) st_entries_max = fc.entries;
     if(frame_us > 20000)
@@ -1004,11 +1058,20 @@ void dc_frame_end(unsigned frame_us, unsigned logic_us, unsigned draw_us)
             s->nat = fc.nat; s->conv = fc.conv; s->conv10 = fc.conv_us / 100; s->scr = fc.scr_conv;
             s->over = fc.fb_over; s->entries = fc.entries; s->writes = fc.writes;
             s->loads = loads; s->load_ms = load_ms;
+            s->vid10 = dc_vid_us > 6553500 ? 65535 : dc_vid_us / 100;
+            s->vwait10 = dc_vwait_us > 6553500 ? 65535 : dc_vwait_us / 100;
+            s->pwait10 = fc.wait_us / 100;
+            {
+                unsigned acc = logic_us + draw_us + dc_vid_us;
+                unsigned rest = frame_us > acc ? frame_us - acc : 0;
+                s->rest10 = rest > 6553500 ? 65535 : rest / 100;
+            }
             s->camx = (int)advancex;
         }
         else slow_lost++;
     }
     memset(&fc, 0, sizeof(fc));
+    dc_vid_us = dc_vwait_us = 0;
     if(pause && !was_paused) dc_frame_dump("pausa");
     was_paused = pause;
 }
@@ -1204,14 +1267,16 @@ static void emit_one_sprite(int x, int y, s_sprite *s, s_drawmethod *dm, int fla
     cmd_t *c;
     tex_entry *t = NULL;
     const unsigned *pal;
-    nat_frame_t *nf;
+    nat_frame_t *nf, *nf0;
     float zx = 1, zy = 1, cx, cy, l, tp, r, b, shift = 0, uw, vh;
-    int fill, i, rot = 0, bank = -1;
+    int fill, i, rot = 0, bank = -1, stub;
     if(ncmds >= MAX_CMDS) return;
     if(flag && (!dm->scalex || !dm->scaley)) return;
     fill = flag && dm->fillcolor != TRANSPARENT_IDX;
     pal = (const unsigned *)((flag && dm->table) ? dm->table : s->palette);
     nf = nat_on == 1 ? nat_lookup(s) : NULL;
+    nf0 = nf;
+    stub = nat_last_stub;
     if(nf)
     {
         bank = nat_bank_for(nf, pal, fill);
@@ -1224,7 +1289,7 @@ static void emit_one_sprite(int x, int y, s_sprite *s, s_drawmethod *dm, int fla
         prep_t *pp = nprep ? prep_find(s) : NULL;
         uint64 t0 = pp && !pp->first_frame ? timer_us_gettime64() : 0;
         t = pp ? prep_texture(pp, s, pal, fill) : NULL;
-        if(!t) t = sprite_texture(s, pal, fill);
+        if(!t) t = sprite_texture(nat_pixels(s, nf0, stub), pal, fill);
         if(t0 && t)
         {
             pp->first_us = (unsigned)(timer_us_gettime64() - t0);

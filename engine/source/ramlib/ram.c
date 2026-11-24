@@ -269,9 +269,10 @@ void getRamStatus(int byte_size)
     {
         /* DC: lo que de verdad hay en uso dentro del monton (el "Free Ram" de arriba mide
            cuanto ha crecido el monton, que no baja al liberar) */
+        extern long compat_largest_free(void);
         struct mallinfo mi = mallinfo();
-        printf(" Monton: %d en uso, %d libre dentro, %d pedido al sistema (%d trozos libres)\n\n",
-               mi.uordblks, mi.fordblks, mi.arena, mi.ordblks);
+        printf(" Monton: %d en uso, %d libre dentro, %d pedido al sistema (%d trozos libres), hueco mayor %ld\n\n",
+               mi.uordblks, mi.fordblks, mi.arena, mi.ordblks, compat_largest_free());
     }
 #endif
 }

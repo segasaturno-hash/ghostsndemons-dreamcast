@@ -360,7 +360,16 @@ static void stat_quad(void)
     v.x = x1;     v.y = y1;     v.u = u1; v.v = v1; pvr_prim(&v, sizeof(v));
 }
 
+unsigned dc_vid_us = 0, dc_vwait_us = 0;      /* registro de cuadros: video_copy_screen y su espera */
+static int video_copy_screen_real(s_screen *src);
 int video_copy_screen(s_screen *src)
+{
+    uint64 t0 = timer_us_gettime64();
+    int r = video_copy_screen_real(src);
+    dc_vid_us += (unsigned)(timer_us_gettime64() - t0);
+    return r;
+}
+static int video_copy_screen_real(s_screen *src)
 {
     filecache_process();
     if(!tex || !src) return 0;
@@ -374,6 +383,7 @@ int video_copy_screen(s_screen *src)
         b = timer_us_gettime64();
         pvr_wait_ready();
         c = timer_us_gettime64();
+        dc_vwait_us += (unsigned)(c - b);
         stats_pvr();
         prof_acc[2] += b - a;
         prof_acc[3] += c - b;
