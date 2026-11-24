@@ -218,7 +218,8 @@ static unsigned short c32_to_1555(unsigned c)
     return (unsigned short)(0x8000 | ((c & 0xF8) << 7) | ((c >> 6) & 0x03E0) | ((c >> 19) & 0x1F));
 }
 
-static unsigned short convbuf_small[64 * 1024] __attribute__((aligned(32)));
+/* 16 KB (antes 128 KB fijos): con los sprites nativos la conversion antigua es rara; lo mayor va a memalign */
+static unsigned short convbuf_small[8 * 1024] __attribute__((aligned(32)));
 
 static unsigned short *conv_buffer(int n)
 {
@@ -319,7 +320,7 @@ static tex_entry *sprite_texture(s_sprite *s, const unsigned *pal, int fill)
    La consola solo lee, sube a VRAM y dibuja. 'data/dcprep.txt': modo formato mitad filtro / pal / imagenes.
    modo 0: solo ruta antigua; 1: subida en el primer dibujado; 2: subida al cargar.
    Al cargar se reconstruye la textura preparada a tamano completo y se compara con la conversion antigua. */
-#define PREP_MAX 32
+#define PREP_MAX 8
 #define PREP_BANK8 3                    /* PAL8: entradas 768..1023 (dclayers usa los bancos 0..2) */
 #define PREP_BANK4 48                   /* PAL4: entradas 768..783 */
 typedef struct
@@ -987,7 +988,7 @@ typedef struct
     unsigned short vid10, vwait10, pwait10, rest10;     /* video_copy_screen, pvr_wait_ready, espera paletas, sin atribuir */
     int camx;
 } slow_t;
-#define SLOW_MAX 600
+#define SLOW_MAX 200
 static slow_t slow[SLOW_MAX];
 static int nslow = 0, slow_lost = 0;
 static unsigned st_frames, st_over, st_max_us, st_max_frame, st_nat, st_conv, st_conv_us, st_conv_kb, st_conv_max_us,

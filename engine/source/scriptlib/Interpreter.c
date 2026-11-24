@@ -29,11 +29,11 @@ void Interpreter_Init(Interpreter *pinterpreter, LPCSTR name, List *pflist)
 
 void Interpreter_Clear(Interpreter *pinterpreter)
 {
-    int i, size;
+    int i, size, small = pinterpreter->compat_small;
     Instruction *pinstruction = NULL;
     ScriptVariant *pvariant = NULL;
 
-    pp_context_destroy(&(pinterpreter->theContext));
+    if(!small) pp_context_destroy(&(pinterpreter->theContext));
 
     /* compat: soltar los #import que usaba este script */
     for(i = 0; i < pinterpreter->compat_nimports; i++)
@@ -45,7 +45,7 @@ void Interpreter_Clear(Interpreter *pinterpreter)
     pinterpreter->compat_nimports = 0;
 
     StackedSymbolTable_Clear(&(pinterpreter->theSymbolTable));
-    Parser_Clear(&(pinterpreter->theParser));
+    if(!small) Parser_Clear(&(pinterpreter->theParser));
     if(pinterpreter->theInstructionList.solidlist)
     {
         size = pinterpreter->theInstructionList.size;
@@ -88,7 +88,7 @@ void Interpreter_Clear(Interpreter *pinterpreter)
     List_Clear(&(pinterpreter->theLabelStack));
     List_Clear(&(pinterpreter->theInstructionList));
     List_Clear(&(pinterpreter->paramList));
-    memset(pinterpreter, 0, sizeof(Interpreter));
+    memset(pinterpreter, 0, small ? INTERPRETER_RT_SIZE : sizeof(Interpreter));
 }
 
 
@@ -481,7 +481,7 @@ static void compat_compact_program(Interpreter *pinterpreter, int size)
     {
         Instruction *in = (Instruction *)pinterpreter->theInstructionList.solidlist[i];
         if(in->theVal) nv++;
-        if(in->theRefList)
+        if(in->OpCode == CALL && in->theRefList)
         {
             nl++;
             np += in->theRefList->size;
@@ -524,8 +524,11 @@ static void compat_compact_program(Interpreter *pinterpreter, int size)
         memcpy(in, old, INSTRUCTION_RT_SIZE);
         in->theVal = compat_remap(map, nv, old->theVal);
         in->theRef = compat_remap(map, nv, old->theRef);
-        in->theRef2 = compat_remap(map, nv, old->theRef2);
-        if(old->theRefList)
+        if(old->OpCode != CALL)
+        {
+            in->theRef2 = compat_remap(map, nv, old->theRef2);
+        }
+        else if(old->theRefList)
         {
             List *ol = old->theRefList;
             *ls = *ol;
@@ -956,7 +959,7 @@ HRESULT Interpreter_CompileInstructions(Interpreter *pinterpreter)
                 {
                     free(pInstruction->theVal);
                 }
-                if(pInstruction->theRefList)
+                if(pInstruction->OpCode == CALL && pInstruction->theRefList)
                 {
                     List_Clear(pInstruction->theRefList);
                     free(pInstruction->theRefList);

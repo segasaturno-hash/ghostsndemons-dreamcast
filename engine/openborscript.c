@@ -1223,6 +1223,18 @@ int Script_Compile(Script *pscript)
     }
 
     pscript->pinterpreter->bReset = FALSE;
+#ifdef DC
+    /* compat: el analizador y el contexto del preprocesador solo sirven para compilar: se sueltan y se
+       recorta la reserva del interprete a la parte de ejecucion (de 2 KB a unos cientos de bytes) */
+    if(result && pscript->interpreterowner && !pscript->pinterpreter->compat_small)
+    {
+        Interpreter *ip = pscript->pinterpreter, *ip2;
+        Parser_Clear(&(ip->theParser));
+        ip->compat_small = 1;
+        ip2 = (Interpreter *)realloc(ip, INTERPRETER_RT_SIZE);
+        if(ip2) pscript->pinterpreter = ip2;
+    }
+#endif
     execute_init_method(pscript, 0, 1);
     return result;
 }

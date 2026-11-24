@@ -12589,7 +12589,7 @@ static void cs_add_interp(Interpreter *ip, int kind)
         {
             cs_b[0] += us(in);
             cs_b[2] += us(in->theVal);
-            if(in->theRefList) cs_b[3] += us(in->theRefList) + us(in->theRefList->solidlist);
+            if(in->OpCode == CALL && in->theRefList) cs_b[3] += us(in->theRefList) + us(in->theRefList->solidlist);
         }
         h = (h ^ in->OpCode) * 16777619u;
         h = (h ^ (unsigned)(size_t)in->functionRef) * 16777619u;
