@@ -16,9 +16,11 @@ int SB_thread(void *arg)
 {
 	/* antes: snd_stream_poll + thd_pass en bucle = espera activa que se comia media CPU.
 	   El bufer del stream da para ~46 ms: basta con mirarlo cada 10 ms y dormir mientras */
+	extern void compat_aica_poll(void);
 	while(1)
 	{
 		snd_stream_poll(handle);
+		compat_aica_poll();         /* streams ADPCM de los efectos largos */
 		thd_sleep(10);
 	}
 	return 0;

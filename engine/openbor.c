@@ -12880,9 +12880,28 @@ static int compat_needed_now(int c)
 /* precarga desde el spawn 'from'; devuelve el primer spawn que ya no cupo */
 static int compat_in_levelload = 0;
 void update_loading(s_loadingbar *s,  int value, int max);
+/* margen de RAM que la precarga deja libre (data/dcreserve.txt en KB; por defecto 2560). Con un margen
+   pequeno la precarga del nivel intenta cargar el nivel ENTERO antes de empezar. */
+static long compat_reserve_bytes(void)
+{
+    static long r = -1;
+    if(r < 0)
+    {
+        char b[16] = {0};
+        int h = openpackfile("data/dcreserve.txt", packfile);
+        r = 1536L * 1024L;      /* con scripts compactos y efectos en la AICA, st1 entero cabe con ~2 MB libres */
+        if(h >= 0)
+        {
+            if(readpackfile(h, b, 15) > 0 && atol(b) > 0) r = atol(b) * 1024L;
+            closepackfile(h);
+        }
+        printf("[precarga] margen de RAM %ld KB\n", r / 1024);
+    }
+    return r;
+}
 static int compat_preload_from(int from, int *nloaded)
 {
-    long reserve = getenv("COMPAT_RESERVE_KB") ? atol(getenv("COMPAT_RESERVE_KB")) * 1024L : 2560L * 1024L;
+    long reserve = getenv("COMPAT_RESERVE_KB") ? atol(getenv("COMPAT_RESERVE_KB")) * 1024L : compat_reserve_bytes();
     int i, k, idx;
     for(i = from; i < level->numspawns; i++)
     {

@@ -49,6 +49,110 @@ Caution: move vorbis headers here otherwise the structs will
 #include "openbor.h"
 #include "adpcm.h"
 #include "borendian.h"
+#ifdef DC
+/* compat-aica: los efectos van a la RAM de sonido y los reproduce la AICA por hardware
+   (la CPU solo mezcla la musica). Si la RAM de sonido se llena, el efecto se queda en RAM y se mezcla. */
+#include <dc/sound/sfxmgr.h>
+#include <dc/sound/sound.h>
+extern unsigned long long timer_ms_gettime64(void);
+static char compat_aica_dummy;
+long compat_aica_bytes = 0;
+int compat_aica_count = 0;
+/* los primeros efectos se cargan antes de que arranque el stream de musica: el driver de la AICA
+   (snd_init, idempotente) tiene que estar listo antes de reservar RAM de sonido */
+static void compat_aica_ready(void)
+{
+    static int done = 0;
+    if(!done) { snd_init(); done = 1; }
+}
+
+/* compat-aica: efectos LARGOS (mas de 65534 muestras, limite de snd_sfx) en ADPCM de 4 bits: los datos se
+   quedan en RAM principal (la mitad que en 8 bits) y se reproducen por streams ADPCM de KOS, que decodifica
+   la AICA. El hilo de sonido (dc/sblaster.c) arranca, para y alimenta los streams (compat_aica_poll); el hilo
+   del juego solo deja ordenes. */
+#include <dc/sound/stream.h>
+#include <kos/thread.h>
+#define LFX_MAX 2
+#define LFX_BUF 16384
+typedef struct
+{
+    volatile int cmd;           /* 0 nada, 1 arrancar, 2 parar */
+    volatile int state;         /* 0 libre, 1 sonando, 2 datos agotados (callando) */
+    snd_stream_hnd_t h;
+    const unsigned char *data;
+    int bytes, pos, loop, freq, vol, pan, tail;
+} lfx_t;
+static lfx_t lfx[LFX_MAX] = { { 0, 0, -1 }, { 0, 0, -1 } };
+static unsigned char lfx_buf[LFX_MAX][LFX_BUF] __attribute__((aligned(32)));
+int compat_lfx_plays = 0, compat_lfx_busy = 0;
+
+static void *lfx_cb(snd_stream_hnd_t hnd, int need, int *got)
+{
+    int i, n;
+    lfx_t *L = NULL;
+    for(i = 0; i < LFX_MAX; i++) if(lfx[i].h == hnd) { L = &lfx[i]; break; }
+    *got = 0;
+    if(!L || L->state != 1) return NULL;
+    if(L->pos >= L->bytes)
+    {
+        if(L->loop) L->pos = 0;
+        else { L->state = 2; return NULL; }
+    }
+    n = L->bytes - L->pos;
+    if(n > need) n = need;
+    if(n > LFX_BUF) n = LFX_BUF;
+    memcpy(lfx_buf[i], L->data + L->pos, n);
+    L->pos += n;
+    *got = n;
+    return lfx_buf[i];
+}
+
+/* hilo de sonido: cada ~10 ms */
+void compat_aica_poll(void)
+{
+    int i;
+    for(i = 0; i < LFX_MAX; i++)
+    {
+        lfx_t *L = &lfx[i];
+        if(L->cmd == 1)
+        {
+            if(L->h < 0) L->h = snd_stream_alloc(lfx_cb, LFX_BUF);
+            if(L->h >= 0)
+            {
+                L->pos = 0;
+                L->tail = 0;
+                L->state = 1;
+                snd_stream_start_adpcm(L->h, L->freq, 0);
+                snd_stream_volume(L->h, L->vol);
+                snd_stream_pan(L->h, L->pan, L->pan);
+            }
+            L->cmd = 0;
+        }
+        else if(L->cmd == 2)
+        {
+            if(L->h >= 0 && L->state) snd_stream_stop(L->h);
+            L->state = 0;
+            L->cmd = 0;
+        }
+        if(L->state == 1) snd_stream_poll(L->h);
+        else if(L->state == 2)
+        {
+            /* lo ya subido al bufer de la AICA aun suena: se para cuando ha dado tiempo a vaciarse */
+            snd_stream_poll(L->h);
+            if(++L->tail > 30) { snd_stream_stop(L->h); L->state = 0; }
+        }
+    }
+}
+
+/* ordena parar un stream y espera a que el hilo de sonido lo haga (antes de soltar sus datos) */
+static void lfx_stop_wait(int i)
+{
+    int t;
+    if(i < 0 || i >= LFX_MAX || !lfx[i].state) return;
+    lfx[i].cmd = 2;
+    for(t = 0; t < 50 && lfx[i].cmd; t++) thd_sleep(2);
+}
+#endif
 
 
 #if LINUX || GP2X || OPENDINGUX || SYMBIAN
@@ -98,6 +202,12 @@ typedef struct
     int            channels;
     unsigned int   fp_samplepos; // Position (fixed-point)
     unsigned int   fp_period;	 // Period (fixed-point)
+#ifdef DC
+    int            aica;         // 1 = lo esta tocando la AICA (canal aica_chn)
+    int            aica_chn;
+    unsigned long long aica_start, aica_end;   // ms; aica_end = 0 si es en bucle
+    int            aica_freq;
+#endif
 } channelstruct;
 
 typedef struct
@@ -107,6 +217,10 @@ typedef struct
     int            bits;		 // 8/16 bit
     int            frequency;    // 11025 * 1,2,4
     int            channels;
+#ifdef DC
+    int            aica;         // 1 = en la RAM de sonido (sampleptr apunta a un marcador, sin datos)
+    sfxhnd_t       aica_hnd;
+#endif
 } samplestruct;
 
 typedef struct
@@ -264,6 +378,63 @@ static int loadwave(char *filename, char *packname, samplestruct *buf, unsigned 
         seekpackfile(handle, rifftag.size - sizeof(fmt), SEEK_CUR);
     }
 
+#ifdef DC
+    /* compat-aica: efectos ya convertidos en PC a ADPCM Yamaha de 4 bits (tools/adpcmconv.py), canales
+       separados (izquierdo entero y luego derecho): solo los puede tocar la AICA */
+    if((fmt.format == 0x14 || fmt.format == 0x20) && fmt.samplebits == 4 && (fmt.channels == 1 || fmt.channels == 2))
+    {
+        int dsz;
+        unsigned char *tmp;
+        sfxhnd_t h = 0;
+        while(rifftag.tag != HEX_data)
+        {
+            if(readpackfile(handle, &rifftag, sizeof(rifftag)) != sizeof(rifftag)) { closepackfile(handle); return 0; }
+            rifftag.tag = SwapLSB32(rifftag.tag);
+            rifftag.size = SwapLSB32(rifftag.size);
+            if(rifftag.tag != HEX_data) seekpackfile(handle, rifftag.size, SEEK_CUR);
+        }
+        dsz = rifftag.size;
+        compat_aica_ready();
+        tmp = malloc(dsz + 32);
+        if(tmp && readpackfile(handle, tmp, dsz) == dsz)
+        {
+            if(fmt.channels == 1 && dsz * 2 > 65534)
+            {
+                /* largo: se queda en RAM (ADPCM) y suena por stream */
+                closepackfile(handle);
+                buf->sampleptr = tmp;
+                buf->aica = 2;
+                buf->bits = 4;
+                buf->channels = 1;
+                buf->frequency = fmt.samplerate;
+                buf->soundlen = dsz * 2;
+                {
+                    extern long compat_sound_bytes;
+                    compat_sound_bytes += dsz;
+                }
+                return dsz;
+            }
+            h = snd_sfx_load_raw_buf((char *)tmp, dsz, fmt.samplerate, 4, fmt.channels);
+        }
+        free(tmp);
+        closepackfile(handle);
+        if(!h)
+        {
+            printf("[aica] sin sitio para '%s' (ADPCM, %d bytes)\n", filename, dsz);
+            return 0;
+        }
+        buf->sampleptr = &compat_aica_dummy;
+        buf->aica = 1;
+        buf->aica_hnd = h;
+        buf->bits = 4;
+        buf->channels = fmt.channels;
+        buf->frequency = fmt.samplerate;
+        buf->soundlen = dsz * 2 / fmt.channels;
+        compat_aica_bytes += dsz;
+        compat_aica_count++;
+        return dsz;
+    }
+#endif
     if(fmt.format != FMT_PCM || (fmt.channels != 1 && fmt.channels != 2) || (fmt.samplebits != 8 && fmt.samplebits != 16))
     {
         closepackfile(handle);
@@ -320,15 +491,58 @@ static int loadwave(char *filename, char *packname, samplestruct *buf, unsigned 
     closepackfile(handle);
 
     buf->soundlen = maxsize / mulbytes;
-#ifdef DC
-    {
-        extern long compat_sound_bytes;     /* censo de RAM: muestras de sonido cargadas */
-        compat_sound_bytes += maxsize + 8;
-    }
-#endif
     buf->bits = fmt.samplebits;
     buf->frequency = fmt.samplerate;
     buf->channels = fmt.channels;
+#ifdef DC
+    buf->aica = 0;
+    {
+        /* a la RAM de sonido: la AICA quiere PCM de 8 bits CON signo (el WAV es sin signo) */
+        sfxhnd_t h = 0;
+        unsigned int k;
+        unsigned int per_chan = maxsize / mulbytes / fmt.channels;
+        if(per_chan <= 65534)       /* limite de la AICA por canal; lo mas largo se mezcla como siempre */
+        {
+            unsigned char *up = (unsigned char *)buf->sampleptr, *sep = NULL;
+            if(fmt.samplebits == 8)
+                for(k = 0; k < maxsize; k++) up[k] ^= 0x80;
+            if(fmt.channels == 2 && (sep = malloc(maxsize)) != NULL)
+            {
+                /* KOS quiere los canales separados (izquierdo entero, luego derecho) */
+                unsigned int n = per_chan, half = maxsize / 2;
+                if(mulbytes == 1)
+                    for(k = 0; k < n; k++) { sep[k] = up[2 * k]; sep[half + k] = up[2 * k + 1]; }
+                else
+                    for(k = 0; k < n; k++)
+                    {
+                        ((unsigned short *)sep)[k] = ((unsigned short *)up)[2 * k];
+                        ((unsigned short *)(sep + half))[k] = ((unsigned short *)up)[2 * k + 1];
+                    }
+                up = sep;
+            }
+            compat_aica_ready();
+            if(fmt.channels == 1 || sep)
+                h = snd_sfx_load_raw_buf((char *)up, maxsize, fmt.samplerate, fmt.samplebits, fmt.channels);
+            free(sep);
+            if(!h && fmt.samplebits == 8)
+                for(k = 0; k < maxsize; k++) ((unsigned char *)buf->sampleptr)[k] ^= 0x80;
+        }
+        if(h)
+        {
+            free(buf->sampleptr);
+            buf->sampleptr = &compat_aica_dummy;
+            buf->aica = 1;
+            buf->aica_hnd = h;
+            compat_aica_bytes += maxsize;
+            compat_aica_count++;
+        }
+        else
+        {
+            extern long compat_sound_bytes;     /* no cabe (o es largo): se queda en RAM y se mezcla */
+            compat_sound_bytes += maxsize + 8;
+        }
+    }
+#endif
 
     return maxsize;
 }
@@ -435,6 +649,27 @@ void sound_unload_sample(int index)
     }
     if(soundcache[index].sample.sampleptr != NULL)
     {
+#ifdef DC
+        if(soundcache[index].sample.aica)
+        {
+            int c;
+            for(c = 0; c < max_channels; c++)       /* que no siga sonando lo que se descarga */
+                if(vchannel[c].active && vchannel[c].aica && vchannel[c].samplenum == index)
+                {
+                    if(vchannel[c].aica == 2) lfx_stop_wait(vchannel[c].aica_chn);
+                    else snd_sfx_stop(vchannel[c].aica_chn);
+                    vchannel[c].active = 0;
+                }
+            if(soundcache[index].sample.aica == 2)
+            {
+                for(c = 0; c < LFX_MAX; c++)        /* por si un stream aun lee estos datos */
+                    if(lfx[c].state && lfx[c].data == soundcache[index].sample.sampleptr) lfx_stop_wait(c);
+                free(soundcache[index].sample.sampleptr);
+            }
+            else snd_sfx_unload(soundcache[index].sample.aica_hnd);
+        }
+        else
+#endif
         free(soundcache[index].sample.sampleptr);
         soundcache[index].sample.sampleptr = NULL;
         memset(&soundcache[index].sample, 0, sizeof(samplestruct));
@@ -615,6 +850,9 @@ static void mixaudio(unsigned int todo)
         if(vchannel[chan].active && !vchannel[chan].paused)
         {
             unsigned modlen;
+#ifdef DC
+            if(vchannel[chan].aica) continue;       /* lo toca la AICA */
+#endif
             snum = vchannel[chan].samplenum;
             if(!soundcache[snum].sample.sampleptr)
             {
@@ -771,7 +1009,35 @@ void update_sample(unsigned char *buf, int size)
 
 // Speed in percents of normal.
 // Returns channel the sample is played on or -1 if not playing.
+#ifdef DC
+/* para lo que suena en un canal de la AICA (efecto corto o stream de un efecto largo) */
+static void compat_chan_stop(int c)
+{
+    if(!vchannel[c].active || !vchannel[c].aica) return;
+    if(vchannel[c].aica == 2)
+    {
+        int s = vchannel[c].aica_chn;
+        if(s >= 0 && s < LFX_MAX && lfx[s].state) lfx[s].cmd = 2;
+    }
+    else snd_sfx_stop(vchannel[c].aica_chn);
+}
+/* canal de la AICA ya terminado (los efectos sin bucle acaban solos): se marca libre */
+static void compat_aica_expire(int c)
+{
+    if(vchannel[c].active && vchannel[c].aica && vchannel[c].aica_end && timer_ms_gettime64() >= vchannel[c].aica_end)
+    {
+        vchannel[c].active = 0;
+    }
+}
+static int sound_play_sample_dc(int samplenum, unsigned int priority, int lvolume, int rvolume, unsigned int speed, int loop);
 int sound_play_sample(int samplenum, unsigned int priority, int lvolume, int rvolume, unsigned int speed)
+{
+    return sound_play_sample_dc(samplenum, priority, lvolume, rvolume, speed, 0);
+}
+static int sound_play_sample_dc(int samplenum, unsigned int priority, int lvolume, int rvolume, unsigned int speed, int loop)
+#else
+int sound_play_sample(int samplenum, unsigned int priority, int lvolume, int rvolume, unsigned int speed)
+#endif
 {
 
     int i;
@@ -800,6 +1066,9 @@ int sound_play_sample(int samplenum, unsigned int priority, int lvolume, int rvo
     channel = -1;
     for(i = 0; i < max_channels; i++)
     {
+#ifdef DC
+        compat_aica_expire(i);
+#endif
         if(!vchannel[i].active)
         {
             channel = i;
@@ -840,6 +1109,77 @@ int sound_play_sample(int samplenum, unsigned int priority, int lvolume, int rvo
         rvolume = MAXVOLUME;
     }
 
+#ifdef DC
+    compat_chan_stop(channel);                          /* el canal que se reutiliza */
+    vchannel[channel].aica = 0;
+    if(soundcache[samplenum].sample.aica == 2)
+    {
+        /* efecto largo: a un stream ADPCM libre (si los dos estan ocupados, no suena: contado) */
+        samplestruct *sm = &soundcache[samplenum].sample;
+        int s, vol = (lvolume > rvolume ? lvolume : rvolume) * 255 / MAXVOLUME;
+        for(s = 0; s < LFX_MAX; s++) if(!lfx[s].state && !lfx[s].cmd) break;
+        if(s >= LFX_MAX)
+        {
+            compat_lfx_busy++;
+            return -1;
+        }
+        lfx[s].data = (const unsigned char *)sm->sampleptr;
+        lfx[s].bytes = sm->soundlen / 2;
+        lfx[s].loop = loop;
+        lfx[s].freq = sm->frequency * (int)speed / 100;
+        lfx[s].vol = vol > 255 ? 255 : vol;
+        lfx[s].pan = (lvolume + rvolume) ? 128 + (rvolume - lvolume) * 127 / (lvolume + rvolume) : 128;
+        lfx[s].cmd = 1;
+        compat_lfx_plays++;
+        vchannel[channel].samplenum = samplenum;
+        vchannel[channel].aica = 2;
+        vchannel[channel].aica_chn = s;
+        vchannel[channel].aica_freq = lfx[s].freq > 0 ? lfx[s].freq : 1;
+        vchannel[channel].aica_start = timer_ms_gettime64();
+        vchannel[channel].aica_end = loop ? 0 : vchannel[channel].aica_start + (unsigned long long)sm->soundlen * 1000 / vchannel[channel].aica_freq + 1;
+        vchannel[channel].volume[0] = lvolume;
+        vchannel[channel].volume[1] = rvolume;
+        vchannel[channel].priority = priority;
+        vchannel[channel].channels = 1;
+        vchannel[channel].active = loop ? CHANNEL_LOOPING : CHANNEL_PLAYING;
+        vchannel[channel].paused = 0;
+        vchannel[channel].playid = ++sample_play_id;
+        return channel;
+    }
+    if(soundcache[samplenum].sample.aica)
+    {
+        sfx_play_data_t d;
+        samplestruct *sm = &soundcache[samplenum].sample;
+        int vol = (lvolume > rvolume ? lvolume : rvolume) * 255 / MAXVOLUME;
+        int ac;
+        memset(&d, 0, sizeof(d));
+        d.chn = -1;
+        d.idx = sm->aica_hnd;
+        d.vol = vol > 255 ? 255 : vol;
+        d.pan = (lvolume + rvolume) ? 128 + (rvolume - lvolume) * 127 / (lvolume + rvolume) : 128;
+        d.loop = loop;
+        d.freq = sm->frequency * (int)speed / 100;
+        ac = snd_sfx_play_ex(&d);
+        if(ac < 0)
+        {
+            return -1;
+        }
+        vchannel[channel].samplenum = samplenum;
+        vchannel[channel].aica = 1;
+        vchannel[channel].aica_chn = ac;
+        vchannel[channel].aica_freq = d.freq > 0 ? d.freq : 1;
+        vchannel[channel].aica_start = timer_ms_gettime64();
+        vchannel[channel].aica_end = loop ? 0 : vchannel[channel].aica_start + (unsigned long long)sm->soundlen * 1000 / vchannel[channel].aica_freq + 1;
+        vchannel[channel].volume[0] = lvolume;
+        vchannel[channel].volume[1] = rvolume;
+        vchannel[channel].priority = priority;
+        vchannel[channel].channels = sm->channels;
+        vchannel[channel].active = loop ? CHANNEL_LOOPING : CHANNEL_PLAYING;
+        vchannel[channel].paused = 0;
+        vchannel[channel].playid = ++sample_play_id;
+        return channel;
+    }
+#endif
     vchannel[channel].samplenum = samplenum;
     // Prevent samples from being played at EXACT same point
     vchannel[channel].fp_samplepos = INT_TO_FIX((channel * 4) % soundcache[samplenum].sample.soundlen);
@@ -857,7 +1197,11 @@ int sound_play_sample(int samplenum, unsigned int priority, int lvolume, int rvo
 
 int sound_loop_sample(int samplenum, unsigned int priority, int lvolume, int rvolume, unsigned int speed)
 {
+#ifdef DC
+    int ch = sound_play_sample_dc(samplenum, priority, lvolume, rvolume, speed, 1);
+#else
     int ch = sound_play_sample(samplenum, priority, lvolume, rvolume, speed);
+#endif
     if(ch >= 0)
     {
         vchannel[ch].active = CHANNEL_LOOPING;
@@ -870,6 +1214,9 @@ int sound_query_channel(int playid)
     int i;
     for(i = 0; i < max_channels; i++)
     {
+#ifdef DC
+        compat_aica_expire(i);
+#endif
         if(vchannel[i].playid == playid && vchannel[i].active)
         {
             return i;
@@ -884,6 +1231,9 @@ void sound_stop_sample(int channel)
     {
         return;
     }
+#ifdef DC
+    compat_chan_stop(channel);
+#endif
     vchannel[channel].active = 0;
 }
 
@@ -892,6 +1242,9 @@ void sound_stopall_sample()
     int channel;
     for(channel = 0; channel < max_channels; channel++)
     {
+#ifdef DC
+        compat_chan_stop(channel);
+#endif
         vchannel[channel].active = 0;
     }
 }
@@ -901,6 +1254,14 @@ void sound_pause_sample(int toggle)
     int channel;
     for(channel = 0; channel < max_channels; channel++)
     {
+#ifdef DC
+        /* la AICA no pausa un efecto: al pausar se cortan (los efectos son cortos) */
+        if(toggle && vchannel[channel].active && vchannel[channel].aica)
+        {
+            compat_chan_stop(channel);
+            vchannel[channel].active = 0;
+        }
+#endif
         vchannel[channel].paused = toggle;
     }
 }
@@ -937,6 +1298,15 @@ int sound_getpos_sample(int channel)
     {
         return 0;
     }
+#ifdef DC
+    if(vchannel[channel].aica)
+    {
+        unsigned long long ms = timer_ms_gettime64() - vchannel[channel].aica_start;
+        int pos = (int)(ms * vchannel[channel].aica_freq / 1000);
+        int len = soundcache[vchannel[channel].samplenum].sample.soundlen;
+        return len > 0 ? pos % len : 0;
+    }
+#endif
     return FIX_TO_INT(vchannel[channel].fp_samplepos);
 }
 
