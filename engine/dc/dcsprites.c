@@ -45,6 +45,7 @@ typedef struct
 {
     unsigned nat, conv, conv_us, conv_kb, scr_conv, scr_us, fb_nomap, fb_fill8, fb_over, writes, wait_us, entries;
     unsigned late, late_us;             /* sprites vacios descodificados tarde para la ruta antigua */
+    unsigned soft;                      /* sprites dibujados por software (agua, mascara) */
 } frame_ctr;
 static frame_ctr fc;
 static int warned = 0;
@@ -232,7 +233,10 @@ static void conv_done(unsigned short *b)
 
 static unsigned sprite_sig(s_sprite *s)
 {
-    unsigned h = (unsigned)s->width * 31u + (unsigned)s->height * 131u + (unsigned)s->centerx * 7u + (unsigned)s->centery;
+    /* sin el pivote: spriteq lo reescribe en cada dibujo (un fichero compartido por fotogramas con pivotes
+       distintos) y la textura no depende de el. Con el pivote dentro, el sprite dejaba de reconocerse como
+       nativo (Arthur quieto invisible) y la cache antigua reconvertia la textura una y otra vez. */
+    unsigned h = (unsigned)s->width * 31u + (unsigned)s->height * 131u;
     const unsigned char *d = (const unsigned char *)s->data;
     int i, n = s->height > 0 ? 16 : 0;
     for(i = 0; i < n; i++) h = h * 33u + d[i];
@@ -649,6 +653,7 @@ typedef struct
     unsigned short fw, fh;
 } nat_frame_t;
 static int nat_on = -1;                 /* -1 sin mirar, 0 apagado, 1 activo */
+static int nat_test = 0;
 static nat_page_t *nat_pages = NULL;
 static nat_group_t *nat_groups = NULL;
 static nat_frame_t *nat_frames = NULL;
@@ -714,7 +719,8 @@ static void nat_init(void)
     readpackfile(h, m, 7);
     closepackfile(h);
     printf("[nativo] data/dcnative.txt = %c\n", m[0]);
-    if(m[0] != '1') return;
+    if(m[0] < '1' || m[0] > '3') return;
+    nat_test = m[0] - '1';      /* pruebas: 1 = PAL8 por la ruta antigua, 2 = mitad por la ruta antigua */
     t0 = timer_us_gettime64();
     h = openpackfile("data/dcspr.bin", packfile);
     if(h < 0) return;
@@ -873,12 +879,14 @@ static int pal_request(const unsigned short *cols, int fmt)
             return fmt == 1 ? sl : sl >> 4;
         }
     }
-    /* 2) hueco libre en este cuadro (el menos reciente) */
+    /* 2) hueco que no haya usado NINGUNO de los ultimos cuadros: el PVR dibuja el cuadro anterior mientras se
+          prepara este, asi que reescribir un banco que ese cuadro usa le cambia los colores (los sprites
+          parpadeaban o desaparecian). Escribiendo solo bancos libres desde hace 3 cuadros no hace falta esperar. */
     for(sl = slot_base; sl + n <= 64; sl += (fmt == 1 ? 1 : 16))
     {
         int ok = 1;
         if(fmt == 2 && (sl & 15)) continue;
-        for(i = 0; i < n; i++) if(slot_frame[sl + i] == frame_no) { ok = 0; break; }
+        for(i = 0; i < n; i++) if(slot_frame[sl + i] + 3 > frame_no && slot_frame[sl + i]) { ok = 0; break; }
         if(!ok) continue;
         if(best < 0 || slot_frame[sl] < slot_frame[best]) best = sl;
     }
@@ -903,6 +911,7 @@ static int nat_bank_for(nat_frame_t *nf, const unsigned *pal, int fill)
     unsigned short cols[256];
     int i, g, bank;
     if(fill && nf->fmt == 2) { fc.fb_fill8++; return -1; }
+    if((nat_test == 1 && nf->fmt == 2) || (nat_test == 2 && nf->half)) { fc.fb_over++; return -1; }
     g = nf->fmt == 1 ? (fill ? -2 : nf->group) : -1;
     if(nat_fc_frame != frame_no) { nat_fc_frame = frame_no; nat_nfc = 0; }
     for(i = 0; i < nat_nfc; i++)
@@ -960,11 +969,7 @@ void dc_spr_apply_palettes(void)
     }
     if(used * 16 > (int)fc.entries) fc.entries = used * 16;
     if(!any) return;
-    {
-        uint64 t0 = timer_us_gettime64();
-        pvr_wait_render_done();
-        fc.wait_us += (unsigned)(timer_us_gettime64() - t0);
-    }
+    /* (sin pvr_wait_render_done: los bancos que se escriben no los usa ningun cuadro en vuelo) */
     for(sl = slot_base; sl < 64; sl++)
         if(slot_dirty[sl])
         {
@@ -986,7 +991,7 @@ typedef struct
 static slow_t slow[SLOW_MAX];
 static int nslow = 0, slow_lost = 0;
 static unsigned st_frames, st_over, st_max_us, st_max_frame, st_nat, st_conv, st_conv_us, st_conv_kb, st_conv_max_us,
-                st_scr, st_fb_nomap, st_fb_fill8, st_fb_over, st_writes, st_wait_max, st_entries_max, st_late, st_late_us;
+                st_scr, st_fb_nomap, st_fb_fill8, st_fb_over, st_writes, st_wait_max, st_entries_max, st_late, st_late_us, st_soft;
 extern int compat_loads_n;
 extern unsigned compat_loads_ms;
 extern unsigned dc_vid_us, dc_vwait_us;
@@ -1003,7 +1008,8 @@ void dc_frame_dump(const char *why)
            st_nat, st_fb_nomap, st_fb_fill8, st_fb_over);
     printf("   enlaces al cargar: %u sprites con fotograma nativo (%u sin descodificar el PNG), %u sin el (no estan en dcspr.bin), %u con recorte distinto\n",
            nat_attached, nat_stubs, nat_unknown, nat_mismatch);
-    printf("   sprites sin pixeles descodificados tarde para la ruta antigua: %u (%u ms)\n", st_late, st_late_us / 1000);
+    printf("   sprites sin pixeles descodificados tarde para la ruta antigua: %u (%u ms); dibujados por software (agua/mascara): %u\n",
+           st_late, st_late_us / 1000, st_soft);
     printf("   conversiones antiguas (primer dibujado): %u, %u ms, %u KB, la peor en un cuadro %u.%u ms; pantallas convertidas %u\n",
            st_conv, st_conv_us / 1000, st_conv_kb, st_conv_max_us / 1000, (st_conv_max_us / 100) % 10, st_scr);
     printf("   paletas: maximo de entradas a la vez %u (de %d libres para sprites), bancos escritos %u, espera al render la peor %u us\n",
@@ -1023,7 +1029,7 @@ void dc_frame_dump(const char *why)
     nslow = slow_lost = 0;
     st_frames = st_over = st_max_us = st_max_frame = st_nat = st_conv = st_conv_us = st_conv_kb = st_conv_max_us = 0;
     st_scr = st_fb_nomap = st_fb_fill8 = st_fb_over = st_writes = st_wait_max = st_entries_max = 0;
-    st_late = st_late_us = 0;
+    st_late = st_late_us = st_soft = 0;
 }
 
 /* video.c (dc_prof_mark 0): fin de un cuadro */
@@ -1043,7 +1049,7 @@ void dc_frame_end(unsigned frame_us, unsigned logic_us, unsigned draw_us)
     if(fc.conv_us > st_conv_max_us) st_conv_max_us = fc.conv_us;
     st_scr += fc.scr_conv; st_fb_nomap += fc.fb_nomap; st_fb_fill8 += fc.fb_fill8; st_fb_over += fc.fb_over;
     st_writes += fc.writes;
-    st_late += fc.late; st_late_us += fc.late_us;
+    st_late += fc.late; st_late_us += fc.late_us; st_soft += fc.soft;
     if(fc.wait_us > st_wait_max) st_wait_max = fc.wait_us;
     if(fc.entries > st_entries_max) st_entries_max = fc.entries;
     if(frame_us > 20000)
@@ -1258,7 +1264,22 @@ static int clip_axis(cmd_t *c, float cx0, float cy0, float cx1, float cy1)
 static void software_fallback_sprite(int x, int y, s_sprite *s, s_drawmethod *dm)
 {
     extern s_screen *vscreen;
-    putsprite(x, y, s, vscreen, dm);
+    /* el dibujo por software necesita pixeles: si es un sprite vacio (fotograma nativo sin PNG descodificado),
+       se usan los de verdad (descodificados una vez). Antes no pintaba nada: Arthur quieto desaparecia. */
+    nat_frame_t *nf = nat_on == 1 ? nat_lookup(s) : NULL;
+    s_sprite *px = s;
+    fc.soft++;
+    if(nf && nat_last_stub)
+    {
+        px = nat_pixels(s, nf, 1);
+        if(px != s)
+        {
+            px->centerx = s->centerx;           /* el pivote es el del sprite que pide el motor */
+            px->centery = s->centery;
+            px->palette = s->palette;
+        }
+    }
+    putsprite(x, y, px, vscreen, dm);
     dc_overlay_dirty = 1;
 }
 

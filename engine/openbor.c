@@ -217,6 +217,9 @@ blend_table_function blending_table_functions32[MAX_BLENDINGS] = {create_screen3
 
 int                 current_set = 0;
 int                 current_level = 0;
+#ifdef DC
+char                compat_boot_level[128] = "";      /* compat-boot: fase de arranque directo (data/dcboot.txt) */
+#endif
 int                 current_stage = 1;
 
 int					timevar;
@@ -4361,9 +4364,11 @@ s_sprite *compat_loadsprite_full(char *filename)
 {
     return compat_loadsprite_wh(filename, NULL, NULL);
 }
+/* sprite vacio activo (el fallo de Arthur quieto era la firma con el pivote, ya corregida en dcsprites) */
+#define COMPAT_STUBS 1
 s_sprite *loadsprite2(char *filename, int *width, int *height)
 {
-    int f = (!width && !height) ? dc_nat_find(filename) : -1;
+    int f = (COMPAT_STUBS && !width && !height) ? dc_nat_find(filename) : -1;
     if(f >= 0)
     {
         int clipl, clipt, fw, fh;
@@ -4435,6 +4440,46 @@ void resourceCleanUp()
     load_models();
 }
 
+#ifdef DC
+/* indice por nombre de los sprites cargados: cabeza por cubeta y siguiente por indice de sprite_map (+1; 0 = fin) */
+#define SPRH 4096
+static int spr_head[SPRH];
+static int *spr_next = NULL;
+static int spr_next_cap = 0;
+static unsigned spr_namehash(const char *s)
+{
+    unsigned h = 2166136261u;
+    for(; *s; s++)
+    {
+        char c = *s;
+        if(c >= 'A' && c <= 'Z') c += 32;
+        h = (h ^ (unsigned char)c) * 16777619u;
+    }
+    return h & (SPRH - 1);
+}
+static int spr_hash_first(const char *filename)
+{
+    return spr_head[spr_namehash(filename)] - 1;
+}
+static void spr_hash_add(int idx, const char *filename)
+{
+    unsigned h;
+    if(idx >= spr_next_cap)
+    {
+        int n = spr_next_cap ? spr_next_cap * 2 : 4096;
+        int *p;
+        while(n <= idx) n *= 2;
+        p = realloc(spr_next, n * sizeof(int));
+        if(!p) shutdown(1, "Out of memory: indice de sprites\n");
+        spr_next = p;
+        spr_next_cap = n;
+    }
+    h = spr_namehash(filename);
+    spr_next[idx] = spr_head[h];
+    spr_head[h] = idx + 1;
+}
+#endif
+
 void freesprites()
 {
     unsigned i;
@@ -4458,6 +4503,9 @@ void freesprites()
         sprite_map = NULL;
     }
     sprites_loaded = 0;
+#ifdef DC
+    memset(spr_head, 0, sizeof(spr_head));
+#endif
 }
 
 // allocate enough members for sprite_map
@@ -4497,7 +4545,11 @@ void cachesprite(int index, int load)
 {
     if(sprite_map && index >= 0 && index < sprites_loaded)
     {
-        if(!load && sprite_map[index].node->sprite)
+        if(!load && sprite_map[index].node->sprite
+#ifdef DC
+           && !sprite_map[index].node->ref          /* otro modelo cargado lo sigue usando */
+#endif
+          )
         {
             free(sprite_map[index].node->sprite);
             sprite_map[index].node->sprite = NULL;
@@ -4543,7 +4595,13 @@ int loadsprite(char *filename, int ofsx, int ofsy, int bmpformat)
     int clipl, clipr, clipt, clipb;
     s_sprite_list *curr = NULL, *head = NULL, *toshare = NULL;
 
+#ifdef DC
+    /* buscar por nombre en la tabla hash (antes se recorrian todos los sprites cargados en cada 'frame':
+       con miles de sprites era la mayor parte del tiempo de "sprites" de cada modelo) */
+    for(i = spr_hash_first(filename); i >= 0; i = spr_next[i] - 1)
+#else
     for(i = 0; i < sprites_loaded; i++)
+#endif
     {
         if(sprite_map && sprite_map[i].node)
         {
@@ -4568,7 +4626,7 @@ int loadsprite(char *filename, int ofsx, int ofsy, int bmpformat)
 
 #ifdef DC
     /* fotograma con textura nativa residente: sin leer ni descodificar el PNG */
-    if(!toshare && bmpformat == PIXEL_8)
+    if(COMPAT_STUBS && !toshare && bmpformat == PIXEL_8)
     {
         int f = dc_nat_find(filename);
         if(f >= 0)
@@ -4593,6 +4651,7 @@ int loadsprite(char *filename, int ofsx, int ofsy, int bmpformat)
                 sprite_map[sprites_loaded].centerx = ofsx - clipl;
                 sprite_map[sprites_loaded].centery = ofsy - clipt;
                 dc_nat_attach(filename, st, clipl, clipt, 1);
+                spr_hash_add(sprites_loaded, filename);
                 ++sprites_loaded;
                 return sprites_loaded - 1;
             }
@@ -4605,6 +4664,9 @@ int loadsprite(char *filename, int ofsx, int ofsy, int bmpformat)
         sprite_map[sprites_loaded].node = toshare;
         sprite_map[sprites_loaded].centerx = ofsx - toshare->sprite->offsetx;
         sprite_map[sprites_loaded].centery = ofsy - toshare->sprite->offsety;
+#ifdef DC
+        spr_hash_add(sprites_loaded, filename);
+#endif
         ++sprites_loaded;
         return sprites_loaded - 1;
     }
@@ -4647,6 +4709,9 @@ int loadsprite(char *filename, int ofsx, int ofsy, int bmpformat)
     sprite_map[sprites_loaded].node = sprite_list;
     sprite_map[sprites_loaded].centerx = ofsx - clipl;
     sprite_map[sprites_loaded].centery = ofsy - clipt;
+#ifdef DC
+    spr_hash_add(sprites_loaded, filename);
+#endif
     sprite_list->sprite->offsetx = clipl;
     sprite_list->sprite->offsety = clipt;
     sprite_list->sprite->srcwidth = bitmap->width;
@@ -5340,10 +5405,51 @@ void addFreeType(s_model *m, e_ModelFreetype t)
     m->freetypes |= t;
 }
 
+#ifdef DC
+/* compat-shared-sprites: varios modelos comparten fotogramas (Arthur y Arthur2 usan data/chars/artur/...;
+   un nodo de sprite por fichero). Al liberar un modelo, OpenBOR soltaba el sprite del nodo aunque otro modelo
+   cargado lo siguiera usando: Arthur o los enemigos dejaban de dibujarse ("palpitaban") hasta que algo los
+   volvia a cargar. Aqui se marcan (node->ref) los nodos que usan los DEMAS modelos cargados; esos no se sueltan. */
+static void compat_mark_sprite(int idx)
+{
+    if(sprite_map && idx >= 0 && idx < sprites_loaded && sprite_map[idx].node) sprite_map[idx].node->ref = 1;
+}
+static void compat_mark_shared(s_model *except)
+{
+    int c, i, f;
+    for(i = 0; i < sprites_loaded; i++)
+        if(sprite_map && sprite_map[i].node) sprite_map[i].node->ref = 0;
+    for(c = 0; c < models_cached; c++)
+    {
+        s_model *m = model_cache[c].model;
+        if(!m || m == except) continue;
+        compat_mark_sprite(m->icon.def); compat_mark_sprite(m->icon.die); compat_mark_sprite(m->icon.get);
+        compat_mark_sprite(m->icon.mphigh); compat_mark_sprite(m->icon.mplow); compat_mark_sprite(m->icon.mpmed);
+        compat_mark_sprite(m->icon.pain); compat_mark_sprite(m->icon.weapon);
+        for(i = 0; i < MAX_PLAYERS; i++) compat_mark_sprite(m->parrow[i][0]);
+        for(i = 0; i < max_animations; i++)
+        {
+            s_anim *a = m->animation[i];
+            if(!a) continue;
+            for(f = 0; f < a->numframes; f++) compat_mark_sprite(a->sprite[f]);
+        }
+    }
+}
+static void compat_unmark_all(void)
+{
+    int i;
+    for(i = 0; i < sprites_loaded; i++)
+        if(sprite_map && sprite_map[i].node) sprite_map[i].node->ref = 0;
+}
+#endif
+
 void cache_model_sprites(s_model *m, int ld)
 {
     int i, f;
     s_anim *anim;
+#ifdef DC
+    if(!ld) compat_mark_shared(m);
+#endif
     cachesprite(m->icon.def, ld);
     cachesprite(m->icon.die, ld);
     cachesprite(m->icon.get, ld);
@@ -5379,6 +5485,9 @@ void cache_model_sprites(s_model *m, int ld)
             }
         }
     }
+#ifdef DC
+    if(!ld) compat_unmark_all();
+#endif
 }
 
 // Unload single model from memory
@@ -12476,9 +12585,12 @@ static void cs_add_interp(Interpreter *ip, int kind)
     {
         Instruction *in = (Instruction *)ip->theInstructionList.solidlist[i];
         if(!in) continue;
-        if(!ip->compat_slab) cs_b[0] += us(in);
-        cs_b[2] += us(in->theVal);
-        if(in->theRefList) cs_b[3] += us(in->theRefList) + us(in->theRefList->solidlist);
+        if(!ip->compat_slab)        /* en el bloque compacto todo esta dentro de compat_slab (ya contado) */
+        {
+            cs_b[0] += us(in);
+            cs_b[2] += us(in->theVal);
+            if(in->theRefList) cs_b[3] += us(in->theRefList) + us(in->theRefList->solidlist);
+        }
         h = (h ^ in->OpCode) * 16777619u;
         h = (h ^ (unsigned)(size_t)in->functionRef) * 16777619u;
         h = (h ^ (unsigned)in->step) * 16777619u;
@@ -12873,19 +12985,16 @@ static void compat_load_core(void)
    y quedan residentes: antes se cargaban bajo demanda al empezar (3,3 s) y se liberaban al acabar,
    y al volver a entrar ya no cabian en el monton troceado (fallo de memoria). */
 static const char *compat_player_models[] = { "Arthur2", NULL };
-static void compat_load_players(void) __attribute__((unused));
 static void compat_load_players(void)
 {
     int i, idx;
-    memset(compat_sub, 0, sizeof(compat_sub));         /* nivel nuevo: lo lanzado por scripts empieza de cero */
     if(!level || !level->name || strncasecmp(level->name, "data/levels/st", 14)) return;
     for(i = 0; compat_player_models[i]; i++)
     {
         idx = get_cached_model_index((char *)compat_player_models[i]);
         if(idx < 0 || model_cache[idx].model) continue;
-        compat_loading_keep++;
-        load_cached_model(model_cache[idx].name, "jugador", 0);
-        compat_loading_keep--;
+        /* carga normal (se libera al acabar el nivel); solo cambia el momento: en la pantalla de carga */
+        load_cached_model(model_cache[idx].name, "jugador", 3);
     }
 }
 
@@ -12950,6 +13059,49 @@ static void compat_measure_level(void)
     free(before); free(inlist); free(list);
     compat_shared_gc();
     printf("== MEDICION fin, monton %d KB\n", (int)(mallinfo().uordblks / 1024));
+}
+
+/* compat-anticipo: precarga por tramos CON ANTELACION. Cuando el jugador esta a pocos spawns del final de lo
+   precargado, se carga el siguiente modelo que hara falta, de uno en uno y espaciados (como mucho uno cada
+   medio segundo), solo si cabe en RAM con el mismo margen que la precarga. Asi no se junta todo en un corte
+   de varios segundos al llegar. Si no cabe, se liberan antes los modelos que ya no salen; si aun no cabe,
+   queda el corte de siempre (compat_segment_switch) como respaldo. */
+#define COMPAT_LOOKAHEAD 8
+static u32 compat_stream_next = 0;
+int compat_stream_loads = 0;
+static void compat_stream_step(void)
+{
+    long reserve = getenv("COMPAT_RESERVE_KB") ? atol(getenv("COMPAT_RESERVE_KB")) * 1024L : 2560L * 1024L;
+    int i, k, idx = -1;
+    if(!compat_defer_models() || !level || compat_seg_next >= level->numspawns) return;
+    if(current_spawn + COMPAT_LOOKAHEAD < compat_seg_next) return;     /* aun lejos del final del tramo */
+    if(time < compat_stream_next) return;
+    for(i = compat_seg_next; i < level->numspawns && idx < 0; i++)
+    {
+        for(k = 0; k < 3 && idx < 0; k++)
+        {
+            int c = compat_spawn_model(i, k);
+            if(c >= 0 && !model_cache[c].model) idx = c;
+        }
+        if(idx < 0) compat_seg_next = i + 1;                /* todo lo de este spawn ya esta: el tramo crece */
+    }
+    if(idx < 0) return;
+    if(compat_free_ram() < reserve)
+    {
+        if(compat_free_unneeded(current_spawn, level->numspawns))    /* lo que ya no sale nunca */
+            printf("== Anticipo: liberado lo que ya no sale\n");
+        if(compat_free_ram() < reserve && compat_free_unneeded(current_spawn, i))
+            printf("== Anticipo: liberado lo que no sale hasta el spawn %d\n", i);    /* como el corte, pero antes */
+        if(compat_free_ram() < reserve)
+        {
+            compat_stream_next = time + GAME_SPEED * 2;     /* no cabe: reintentar mas tarde */
+            return;
+        }
+    }
+    printf("== Anticipo (spawn actual %d, tramo hasta %d): '%s'\n", current_spawn, compat_seg_next, model_cache[idx].name);
+    load_cached_model(model_cache[idx].name, "anticipo", 3);
+    compat_stream_loads++;
+    compat_stream_next = time + GAME_SPEED / 2;
 }
 
 static void compat_segment_switch(int from)
@@ -14243,12 +14395,13 @@ void load_level(char *filename)
     if(compat_defer_models())
     {
         int n = 0;
-        if(getenv("COMPAT_MEDIR"))      /* la medicion tarda ~1 min: solo bajo peticion */
+        if(getenv("COMPAT_MEDIR") || testpackfile("data/dcmedir.txt", packfile) >= 0)  /* ~1 min: solo bajo peticion */
         {
             compat_measure_level();
         }
         compat_in_levelload = 1;
         memset(compat_sub, 0, sizeof(compat_sub));
+        compat_load_players();          /* Arthur2 en la pantalla de carga (se libera al acabar el nivel) */
         compat_seg_next = compat_preload_from(0, &n);
         compat_in_levelload = 0;
         printf("Precargados %d modelos: primer tramo spawns 0-%d de %d (libre %ld KB)\n",
@@ -28040,6 +28193,9 @@ void update_scroller()
     {
         return;
     }
+#ifdef DC
+    compat_stream_step();
+#endif
 
     if(current_spawn >= level->numspawns && !findent(TYPE_ENEMY) &&
             ((player[0].ent && !player[0].ent->dead) || (player[1].ent && !player[1].ent->dead) || (player[2].ent && !player[2].ent->dead) || (player[3].ent && !player[3].ent->dead))
@@ -30913,6 +31069,18 @@ void playgame(int *players,  unsigned which_set, int useSavedGame)
 
     if((useSavedGame == 1 && save->flag == 2) || useSavedGame == 2 || selectplayer(players, NULL)) // if save flag is 2 don't select player
     {
+#ifdef DC
+        if(compat_boot_level[0])        /* compat-boot: saltar hasta la fase pedida */
+        {
+            for(i = 0; i < set->numlevels; i++)
+                if(set->levelorder[i].filename && stricmp(set->levelorder[i].filename, compat_boot_level) == 0)
+                {
+                    current_level = i;
+                    break;
+                }
+            printf("[arranque] nivel %d de %d: %s\n", current_level, set->numlevels, compat_boot_level);
+        }
+#endif
         while(current_level < set->numlevels)
         {
             if(branch_name[0])  // branch checking
@@ -33435,6 +33603,28 @@ void openborMain(int argc, char **argv)
     printf("Game Selected: %s\n\n", packfile);
     loadsettings();
     startup();
+#ifdef DC
+    /* compat-boot (pruebas): data/dcboot.txt = nivel en que empezar (p. ej. data/levels/st1.txt).
+       Sin logo, intro, menu ni mapa: se entra directamente en esa fase. */
+    {
+        int h = openpackfile("data/dcboot.txt", packfile), n;
+        if(h >= 0)
+        {
+            n = readpackfile(h, compat_boot_level, sizeof(compat_boot_level) - 1);
+            closepackfile(h);
+            if(n > 0)
+            {
+                compat_boot_level[n] = 0;
+                compat_boot_level[strcspn(compat_boot_level, "\r\n")] = 0;
+                if(compat_boot_level[0])
+                {
+                    skiptoset = 0;
+                    printf("[arranque] directo a %s\n", compat_boot_level);
+                }
+            }
+        }
+    }
+#endif
 
     if(skiptoset < 0)
     {
@@ -33520,6 +33710,9 @@ void openborMain(int argc, char **argv)
         }
         else if(skiptoset >= 0)
         {
+#ifdef DC
+            if(compat_boot_level[0]) players[0] = 1;    /* arranque directo: el jugador 1 entra (si no, Continue) */
+#endif
             loadGameFile();
             playgame(players, useSet >= 0 ? useSet : skiptoset, useSave);
         }

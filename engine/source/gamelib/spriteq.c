@@ -325,6 +325,8 @@ static void compat_prof_report(void)
     unsigned long long now = timer_us_gettime64();
     int i, j;
     compat_pframes++;
+    (void)now; (void)i; (void)j;
+    return;     /* desactivado: imprimia cada 3 s por el serie en pleno juego (picos de ~70 ms) */
     if(now - compat_plast < 3000000) return;
     compat_plast = now;
     /* ordenar de mayor a menor */

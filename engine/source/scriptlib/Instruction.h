@@ -27,8 +27,6 @@ typedef struct Instruction
     unsigned char OpCode;
     unsigned char jumpTargetType;
     unsigned short step;
-    Token *theToken;
-    CHAR *Label;//[MAX_STR_LEN+1];
     ScriptVariant *theVal;
     ScriptVariant *theRef;
     ScriptVariant *theRef2;
@@ -40,7 +38,15 @@ typedef struct Instruction
         struct Instruction **ptheJumpTarget;
         //struct Instruction* theJumpTarget;
     };
+    /* compat DC: solo para compilar. Van al final: tras compilar, cada instruccion se copia a un bloque
+       compacto SIN estos dos campos (INSTRUCTION_RT_SIZE bytes); en ese bloque no se deben leer. */
+    Token *theToken;
+    CHAR *Label;//[MAX_STR_LEN+1];
 } Instruction;
+
+#define INSTRUCTION_RT_SIZE (offsetof(Instruction, theToken))
+/* limpia una instruccion del bloque compacto (sus valores y listas estan dentro del bloque) */
+void Instruction_ClearCompact(Instruction *pins);
 
 
 void Instruction_InitViaToken(Instruction *pins, OpCode code, Token *pToken );

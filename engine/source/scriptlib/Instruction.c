@@ -68,6 +68,15 @@ void Instruction_Clear(Instruction *pins)
     memset(pins, 0, sizeof(Instruction));
 }
 
+void Instruction_ClearCompact(Instruction *pins)
+{
+    if(pins->theVal)
+    {
+        ScriptVariant_Clear(pins->theVal);     /* suelta su cadena; la memoria es del bloque */
+    }
+    memset(pins, 0, INSTRUCTION_RT_SIZE);
+}
+
 
 int htoi(const char *src)
 {

@@ -51,9 +51,13 @@ void Interpreter_Clear(Interpreter *pinterpreter)
         size = pinterpreter->theInstructionList.size;
         for(i = 0; i < size; i++)
         {
-            Instruction_Clear(pinterpreter->theInstructionList.solidlist[i]);
-            if(!pinterpreter->compat_slab)
+            if(pinterpreter->compat_slab)
             {
+                Instruction_ClearCompact(pinterpreter->theInstructionList.solidlist[i]);
+            }
+            else
+            {
+                Instruction_Clear(pinterpreter->theInstructionList.solidlist[i]);
                 free((void *)pinterpreter->theInstructionList.solidlist[i]);
             }
             pinterpreter->theInstructionList.solidlist[i] = NULL;
@@ -440,6 +444,119 @@ HRESULT Interpreter_EvaluateCall(Interpreter *pinterpreter)
 
 #define BINARYOP(x)  \
 	ScriptVariant_Copy(pInstruction->theVal, x(pInstruction->theRef, pInstruction->theRef2));
+
+#ifdef DC
+typedef struct { ScriptVariant *oldp, *newp; } compat_vmap;
+static int compat_vmap_cmp(const void *a, const void *b)
+{
+    const compat_vmap *x = (const compat_vmap *)a, *y = (const compat_vmap *)b;
+    return x->oldp < y->oldp ? -1 : (x->oldp > y->oldp ? 1 : 0);
+}
+static ScriptVariant *compat_remap(compat_vmap *map, int n, ScriptVariant *p)
+{
+    int lo = 0, hi = n - 1;
+    if(!p) return p;
+    while(lo <= hi)
+    {
+        int mid = (lo + hi) >> 1;
+        if(map[mid].oldp == p) return map[mid].newp;
+        if(map[mid].oldp < p) lo = mid + 1;
+        else hi = mid - 1;
+    }
+    return p;                       /* no es de este programa (p. ej. de un #import): se queda */
+}
+long compat_compact_saved = 0;      /* bytes ahorrados (estimado: lo liberado menos el bloque) */
+static void compat_compact_program(Interpreter *pinterpreter, int size)
+{
+    int i, j, nv = 0, nl = 0, np = 0;
+    size_t rs = (INSTRUCTION_RT_SIZE + 3) & ~3, total, offv, offl, offp, offi;
+    char *blk;
+    compat_vmap *map;
+    ScriptVariant *vs;
+    List *ls;
+    void **ps;
+    long freed = 0;
+    extern size_t malloc_usable_size(void *);
+    for(i = 0; i < size; i++)
+    {
+        Instruction *in = (Instruction *)pinterpreter->theInstructionList.solidlist[i];
+        if(in->theVal) nv++;
+        if(in->theRefList)
+        {
+            nl++;
+            np += in->theRefList->size;
+        }
+    }
+    offv = 0;                                                   /* valores primero: alineados a 8 */
+    offl = offv + nv * sizeof(ScriptVariant);
+    offp = offl + ((nl * sizeof(List) + 7) & ~7);
+    offi = offp + ((np * sizeof(void *) + 7) & ~7);
+    total = offi + size * rs;
+    map = (compat_vmap *)malloc(sizeof(compat_vmap) * (nv ? nv : 1));
+    blk = (char *)malloc(total);
+    if(!map || !blk)
+    {
+        free(map);
+        free(blk);
+        return;                     /* sin memoria: se queda como estaba (funciona igual) */
+    }
+    vs = (ScriptVariant *)(blk + offv);
+    ls = (List *)(blk + offl);
+    ps = (void **)(blk + offp);
+    /* 1) valores */
+    for(i = 0, j = 0; i < size; i++)
+    {
+        Instruction *in = (Instruction *)pinterpreter->theInstructionList.solidlist[i];
+        if(in->theVal)
+        {
+            vs[j] = *in->theVal;
+            map[j].oldp = in->theVal;
+            map[j].newp = &vs[j];
+            j++;
+        }
+    }
+    qsort(map, nv, sizeof(compat_vmap), compat_vmap_cmp);
+    /* 2) instrucciones, listas de parametros y recolocacion */
+    for(i = 0; i < size; i++)
+    {
+        Instruction *old = (Instruction *)pinterpreter->theInstructionList.solidlist[i];
+        Instruction *in = (Instruction *)(blk + offi + i * rs);
+        memcpy(in, old, INSTRUCTION_RT_SIZE);
+        in->theVal = compat_remap(map, nv, old->theVal);
+        in->theRef = compat_remap(map, nv, old->theRef);
+        in->theRef2 = compat_remap(map, nv, old->theRef2);
+        if(old->theRefList)
+        {
+            List *ol = old->theRefList;
+            *ls = *ol;
+            ls->solidlist = ps;
+            for(j = 0; j < ol->size; j++)
+            {
+                ps[j] = compat_remap(map, nv, (ScriptVariant *)ol->solidlist[j]);
+            }
+            ps += ol->size;
+            freed += malloc_usable_size(ol) + (ol->solidlist ? malloc_usable_size(ol->solidlist) : 0) + 8;
+            free(ol->solidlist);
+            free(ol);
+            in->theRefList = ls;
+            ls++;
+        }
+        if(old->theVal)
+        {
+            freed += malloc_usable_size(old->theVal) + 4;
+            free(old->theVal);
+        }
+        freed += malloc_usable_size(old) + 4;
+        free(old);
+        pinterpreter->theInstructionList.solidlist[i] = in;
+    }
+    /* las referencias guardadas fuera de las instrucciones que apuntan al programa: ninguna tras compilar
+       (pila de datos y tabla de simbolos se vacian arriba) */
+    free(map);
+    pinterpreter->compat_slab = blk;
+    compat_compact_saved += freed - (long)total;
+}
+#endif
 
 HRESULT Interpreter_CompileInstructions(Interpreter *pinterpreter)
 {
@@ -971,22 +1088,15 @@ HRESULT Interpreter_CompileInstructions(Interpreter *pinterpreter)
     }
 
 #ifdef DC
-    /* compat: todas las instrucciones en un solo bloque (miles de malloc sueltos menos).
-       Solo se referencian a traves de solidlist, asi que se pueden mover. */
+    /* compat: el programa compilado se compacta en UN solo bloque: valores de las instrucciones,
+       listas de parametros de las llamadas y las instrucciones sin los campos de compilacion
+       (INSTRUCTION_RT_SIZE). Antes eran miles de malloc sueltos (cabecera y redondeo en cada uno, y el
+       monton troceado). Las instrucciones solo se usan a traves de solidlist; los valores, desde
+       theVal/theRef/theRef2 y las listas de parametros de este mismo programa: se recolocan con una tabla
+       de direcciones viejas -> nuevas. Lo que apunte fuera (valores de un #import) no se toca. */
     if(SUCCEEDED(hr) && size > 0 && pinterpreter->theInstructionList.solidlist && !pinterpreter->compat_slab)
     {
-        Instruction *slab = (Instruction *)malloc(sizeof(Instruction) * size);
-        if(slab)
-        {
-            for(i = 0; i < size; i++)
-            {
-                Instruction *old = (Instruction *)pinterpreter->theInstructionList.solidlist[i];
-                slab[i] = *old;
-                free(old);
-                pinterpreter->theInstructionList.solidlist[i] = &slab[i];
-            }
-            pinterpreter->compat_slab = slab;
-        }
+        compat_compact_program(pinterpreter, size);
     }
 #endif
 
