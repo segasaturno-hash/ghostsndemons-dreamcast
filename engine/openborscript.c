@@ -1251,7 +1251,58 @@ int Script_IsInitialized(Script *pscript)
 }
 
 //execute the script
+#ifdef DC
+/* medida: tiempo de scripts por cuadro (solo el nivel exterior, los anidados ya van dentro) */
+unsigned dc_script_us = 0, dc_script_n = 0, dc_script_max_us = 0;
+const char *dc_script_max_name = NULL;      /* el script mas lento del cuadro (nombre del modelo/fichero) */
+static int dc_script_depth = 0;
+static int Script_Execute_real(Script *pscript);
+extern int dc_profile;
 int Script_Execute(Script *pscript)
+{
+    int r;
+    uint64 t0 = 0;
+    if(!dc_profile) return Script_Execute_real(pscript);
+    if(!dc_script_depth++) t0 = timer_us_gettime64();
+    r = Script_Execute_real(pscript);
+    if(!--dc_script_depth)
+    {
+        unsigned us = (unsigned)(timer_us_gettime64() - t0);
+        dc_script_us += us;
+        dc_script_n++;
+        {
+            /* acumulado por script (nombre = comentario: fichero), para el volcado */
+            extern struct dc_sacc { char name[40]; unsigned long long us; unsigned n; } dc_sacc[48];
+            extern int dc_sacc_n;
+            const char *nm = pscript->comment ? pscript->comment : "?";
+            int q;
+            for(q = 0; q < dc_sacc_n; q++) if(!strncmp(dc_sacc[q].name, nm, 39)) break;
+            if(q == dc_sacc_n && dc_sacc_n < 48)
+            {
+                strncpy(dc_sacc[q].name, nm, 39);
+                dc_sacc[q].name[39] = 0;
+                dc_sacc[q].us = 0;
+                dc_sacc[q].n = 0;
+                dc_sacc_n++;
+            }
+            if(q < dc_sacc_n) { dc_sacc[q].us += us; dc_sacc[q].n++; }
+        }
+        if(us > dc_script_max_us)
+        {
+            dc_script_max_us = us;
+            static char buf[48];
+            const char *n = pscript->comment ? pscript->comment : "?";
+            strncpy(buf, n, sizeof(buf) - 1);
+            buf[sizeof(buf) - 1] = 0;
+            dc_script_max_name = buf;
+        }
+    }
+    return r;
+}
+static int Script_Execute_real(Script *pscript)
+#else
+int Script_Execute(Script *pscript)
+#endif
 {
     int result, nested;
     extern int no_cmd_compatible;
@@ -9743,6 +9794,15 @@ HRESULT openbor_damageentity(ScriptVariant **varlist , ScriptVariant **pretvar, 
     ent = (entity *)(varlist[0])->ptrVal; //retrieve the entity
     if(!ent)
     {
+#ifdef DC
+        /* compat 2397: cleare.txt (al caer el jefe) llama a damageentity() cada pocos cuadros con un objetivo
+           vacio durante 15 s. En la 2397 no decia nada; aqui cada printf va a la consola serie (lenta). */
+        static int compat_de_msgs = 0;
+        if(compat_de_msgs++ >= 5)
+        {
+            goto de_error;
+        }
+#endif
         printf("Invalid entity parameter.\n");
         goto de_error;
     }

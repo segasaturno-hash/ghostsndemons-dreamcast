@@ -466,8 +466,49 @@ unsigned readlsb32(const unsigned char *src)
         ((((unsigned)(src[3])) & 0xFF) << 24);
 }
 
+#ifdef DC
+static int searchList_real(const char *list[], const char *value, int length);
+/* compat: los scripts piden cada propiedad por su nombre ("x", "health", "animationID"...) en CADA llamada y la
+   busqueda (letra inicial + stricmp en el SH4, con fallos de cache) cuesta unos 10 us; player.c hace ~80 por tick
+   (medido: 0,85 ms por ejecucion). Cache por (tabla, nombre sin distinguir mayusculas) de los aciertos. */
+int searchList(const char *list[], const char *value, int length)
+{
+    static struct { const char **l; unsigned h; int idx; char name[24]; } cache[1024];
+    unsigned h = 5381;
+    int n = 0, r;
+    const unsigned char *p = (const unsigned char *)value;
+    for(; *p && n < 24; p++, n++)
+    {
+        unsigned c = *p;
+        if(c >= 'A' && c <= 'Z') c += 32;
+        h = h * 33 + c;
+    }
+    if(n < 24)
+    {
+        unsigned slot;
+        h ^= (unsigned)(((size_t)list) >> 3) * 2654435761u;
+        slot = (h ^ (h >> 11)) & 1023;
+        if(cache[slot].l == list && cache[slot].h == h && !stricmp(cache[slot].name, value))
+        {
+            return cache[slot].idx;
+        }
+        r = searchList_real(list, value, length);
+        if(r >= 0)
+        {
+            cache[slot].l = list;
+            cache[slot].h = h;
+            cache[slot].idx = r;
+            strcpy(cache[slot].name, value);
+        }
+        return r;
+    }
+    return searchList_real(list, value, length);
+}
+static int searchList_real(const char *list[], const char *value, int length)
+#else
 // Optimized search in an arranged string table, return the index
 int searchList(const char *list[], const char *value, int length)
+#endif
 {
     int i;
     int a = 0;

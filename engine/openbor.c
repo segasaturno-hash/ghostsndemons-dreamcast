@@ -218,6 +218,7 @@ blend_table_function blending_table_functions32[MAX_BLENDINGS] = {create_screen3
 int                 current_set = 0;
 int                 current_level = 0;
 #ifdef DC
+int dc_profile = 0;               /* medida activa (data/dcauto.txt o data/dcprof.txt) */
 char                compat_boot_level[128] = "";      /* compat-boot: fase de arranque directo (data/dcboot.txt) */
 #endif
 int                 current_stage = 1;
@@ -1904,6 +1905,15 @@ void execute_animation_script(entity *ent)
     Script *cs = ent->scripts->animation_script;
     Script *s1 = ent->model->scripts->animation_script;
     Script *s2 = ent->defaultmodel->scripts->animation_script;
+#ifdef DC
+    /* compat: las 17 gotas "rain" de st2 ejecutan su script en cada fotograma (cada tick) y todas hacen lo mismo
+       (velocidad del jugador, bgspeed; el cambio de anim solo en el fotograma 0): se ejecuta 1 de cada 4 ticks
+       por gota, escalonadas. Mismo efecto, un cuarto del coste (medido: 0,55 ms/tick). */
+    if(ent->modeldata.name[0] == 'r' && !strcmp(ent->modeldata.name, "rain") && ((time + (u32)(((size_t)ent) >> 5)) & 3) != 0)
+    {
+        return;
+    }
+#endif
     is1 = Script_IsInitialized(s1);
     is2 = Script_IsInitialized(s2);
     if(is1 || is2)
@@ -2363,10 +2373,149 @@ void execute_ondoattack_script(entity *ent, entity *other, int force, int drop, 
     }
 }
 
+#ifdef DC
+/* compat: las plataformas "floor" (escalones: 80 en st2, 45 en st3b) ejecutan floor.c en CADA tick de logica
+   (~200 Hz): 80 x 0,12 ms x varios ticks por cuadro = la logica se ahoga (medido: cuadros de 400 ms). Ese script
+   solo hace algo si el jugador 1 esta a x-77..x+13 de la plataforma, si hay un enemigo vivo en x-13..x+77, o si la
+   global "despawn" vale lo mismo que la salud maxima del modelo; lo demas lo hace igual en todos los ticks
+   (la global hscn = hresolution). Aqui se comprueban esas tres condiciones (con un poco de margen) y, si no se
+   cumple ninguna, se omite el script: mismo resultado, sin su coste. */
+extern ScriptVariant *Varlist_GetByName(Varlist *varlist, char *theName);
+static int compat_floor_idle(entity *ent)
+{
+    static u32 tick = 0xFFFFFFFFu;
+    static int nen = 0, p1ok = 0, despawn_ok = 0;
+    static float exs[48];
+    static LONG despawn = 0;
+    int i;
+    float vx;
+    if(tick != (u32)time)
+    {
+        ScriptVariant *v;
+        entity *p = player[0].ent;
+        tick = (u32)time;
+        nen = 0;
+        for(i = 0; i < ent_max && nen < 48; i++)
+        {
+            entity *e = ent_list[i];
+            if(e->exists && (e->modeldata.type & TYPE_ENEMY) && e->health > 0)
+            {
+                exs[nen++] = e->position.x;
+            }
+        }
+        p1ok = p && p->exists;
+        despawn_ok = 0;
+        v = Varlist_GetByName(&global_var_list, "despawn");
+        if(v && SUCCEEDED(ScriptVariant_IntegerValue(v, &despawn)))
+        {
+            despawn_ok = 1;
+        }
+        {
+            ScriptVariant hs;
+            ScriptVariant_Init(&hs);
+            ScriptVariant_ChangeType(&hs, VT_INTEGER);
+            hs.lVal = (LONG)videomodes.hRes;
+            Varlist_SetByName(&global_var_list, "hscn", &hs);     /* lo que floor.c hace en cada tick */
+        }
+    }
+    if(despawn_ok && despawn == (LONG)ent->modeldata.health)
+    {
+        return 0;                                   /* el script se mata a si mismo */
+    }
+    vx = ent->position.x;
+    /* parte del jugador de floor.c, hecha aqui directamente. En el script "if(pdir=0)" es una ASIGNACION
+       (vale 0 = falso), asi que move = -1 siempre; las variables son dinamicas (distPx no se trunca) y los dos
+       "position" usan los valores leidos al principio del script. */
+    if(p1ok)
+    {
+        entity *p = player[0].ent;
+        double px = p->position.x;      /* en vivo: cada plataforma ve lo que dejo la anterior */
+        double dist = (double)vx - px;
+        if(dist >= -77 && dist <= 13 && p->health > 0)
+        {
+            double va = ent->position.y, pa = p->position.y, pz = p->position.z, pb = p->base, ptv = p->velocity.y;
+            if(va > pa - 2)
+            {
+                p->position.x = (float)(px - 1);
+                p->position.z = (float)pz;
+                p->position.y = (float)(pa + 4.1);
+            }
+            if(va + 8 > pa && p->jumping == 1 && ptv < 0)
+            {
+                p->position.x = (float)px;
+                p->position.z = (float)pz;
+                p->position.y = (float)pb;
+            }
+        }
+    }
+    /* parte del enemigo: objetivo = findtarget(self) (= normal_find_target(-1, 0)); solo se busca si algun enemigo
+       esta en la ventana x-77..x+13 (si no, el script no habria hecho nada) */
+    for(i = 0; i < nen; i++)
+    {
+        if(vx - exs[i] >= -80 && vx - exs[i] <= 16) break;
+    }
+    if(i < nen)
+    {
+        entity *tempself = self, *t;
+        self = ent;
+        t = normal_find_target(-1, 0);
+        self = tempself;
+        if(t && t->modeldata.type == TYPE_ENEMY && t->health > 0)
+        {
+            double d = (double)vx - (double)t->position.x;
+            if(d >= -77 && d <= 13 && (double)ent->position.y > (double)t->position.y - 2)
+            {
+                const char *n = t->name;
+                if(strcmp(n, "bats") && strcmp(n, "bldrL") && strcmp(n, "bldrH") && strcmp(n, "turtle") &&
+                   strcmp(n, "trtshd") && strcmp(n, "dust") && strcmp(n, "dustb") && strcmp(n, "wpig") && strcmp(n, "divil"))
+                {
+                    ScriptVariant a[5], r;
+                    ScriptVariant *pa[5], *pr = &r;
+                    int k;
+                    for(k = 0; k < 5; k++)
+                    {
+                        ScriptVariant_Init(&a[k]);
+                        pa[k] = &a[k];
+                    }
+                    ScriptVariant_Init(&r);
+                    ScriptVariant_ChangeType(&a[0], VT_PTR);
+                    a[0].ptrVal = (VOID *)t;
+                    if(!strcmp(n, "aramer"))
+                    {
+                        ScriptVariant_ChangeType(&a[1], VT_INTEGER);
+                        a[1].lVal = ANI_FOLLOW2;
+                        openbor_performattack(pa, &pr, 2);
+                    }
+                    else
+                    {
+                        ScriptVariant_ChangeType(&a[1], VT_PTR);
+                        a[1].ptrVal = (VOID *)ent;
+                        ScriptVariant_ChangeType(&a[2], VT_INTEGER);
+                        a[2].lVal = 100;
+                        ScriptVariant_ChangeType(&a[3], VT_INTEGER);
+                        a[3].lVal = 0;
+                        ScriptVariant_ChangeType(&a[4], VT_INTEGER);
+                        a[4].lVal = ATK_NORMAL;
+                        openbor_damageentity(pa, &pr, 5);
+                    }
+                }
+            }
+        }
+    }
+    return 1;
+}
+#endif
+
 void execute_updateentity_script(entity *ent)
 {
     ScriptVariant tempvar;
     Script *cs = ent->scripts->update_script;
+#ifdef DC
+    if(ent->modeldata.name[0] == 'f' && !strcmp(ent->modeldata.name, "floor") && compat_floor_idle(ent))
+    {
+        return;
+    }
+#endif
     if(Script_IsInitialized(cs))
     {
         ScriptVariant_Init(&tempvar);
@@ -16497,7 +16646,25 @@ void ent_set_model(entity *ent, char *modelname, int syncAnim)
 }
 
 
+#ifdef DC
+/* medida: tiempo en spawn() por cuadro (incluye sus scripts de aparicion) */
+unsigned dc_spawn_us = 0, dc_spawn_n = 0;
+static entity *spawn_real(float x, float z, float a, int direction, char *name, int index, s_model *model);
 entity *spawn(float x, float z, float a, int direction, char *name, int index, s_model *model)
+{
+    uint64 t0;
+    entity *e;
+    if(!dc_profile) return spawn_real(x, z, a, direction, name, index, model);
+    t0 = timer_us_gettime64();
+    e = spawn_real(x, z, a, direction, name, index, model);
+    dc_spawn_us += (unsigned)(timer_us_gettime64() - t0);
+    dc_spawn_n++;
+    return e;
+}
+static entity *spawn_real(float x, float z, float a, int direction, char *name, int index, s_model *model)
+#else
+entity *spawn(float x, float z, float a, int direction, char *name, int index, s_model *model)
+#endif
 {
     entity *e = NULL;
     int i, id;
@@ -17096,6 +17263,30 @@ int checkwall_below(float x, float z, float a)
     return ind;
 }
 
+/* compat: Arthur puede quedar solapado con el borde de una pared mas alta que el (lapidas de st1).
+   Antes el ajuste de suelo lo subia encima; ahora no, pero entonces cualquier paso daba "pared delante"
+   y se quedaba enganchado. Se deja salir: si ya esta dentro de una pared mas alta que el y el paso le
+   aleja del centro de esa pared, no se bloquea. Devuelve la pared que bloquea o -1. */
+int compat_wall_block(entity *ent, float sx, float x, float z)
+{
+    int wall = checkwall_below(x, z, 999999), here;
+    float cx;
+    if(wall < 0 || level->walls[wall].height <= ent->position.y)
+    {
+        return -1;
+    }
+    here = checkwall_below(ent->position.x, ent->position.z, 999999);
+    if(here >= 0 && level->walls[here].height > ent->position.y && x != sx)
+    {
+        cx = level->walls[here].x + (level->walls[here].lowerleft + level->walls[here].lowerright) / 2;
+        if((x - sx > 0) == (sx > cx))
+        {
+            return -1;
+        }
+    }
+    return wall;
+}
+
 // return the 1st wall found here
 int checkwall(float x, float z)
 {
@@ -17151,6 +17342,82 @@ int testplatform(entity *plat, float x, float z, entity *exclude)
 }
 
 
+#ifdef DC
+/* compat: cada entidad busca plataformas bajo sus pies recorriendo TODAS las entidades (cuadratico: con 80 escalones
+   y ~150 entidades, ~1 ms por tick medido en arrange_ents) y en el SH4 cada entidad que se toca son varios fallos de la
+   cache de datos de 8 KB. Aqui se mantiene una lista densa de las entidades cuyo MODELO tiene alguna animacion con
+   plataforma (se reconstruye una vez por tick o si cambia ent_max); el orden es el de ent_list, asi que el resultado
+   es el mismo salvo para una plataforma recien creada en este mismo tick (le faltaria un tick). */
+#define PLAT_MAX 512
+extern int max_animations;
+static entity *plat_list[PLAT_MAX];
+/* rectangulo (con margen de 8 px) que puede cubrir cada plataforma: descarte rapido antes de testplatform */
+static float plat_bx0[PLAT_MAX], plat_bx1[PLAT_MAX], plat_bz0[PLAT_MAX], plat_bz1[PLAT_MAX];
+static int plat_n = 0, plat_over = 0, plat_emax = -1;
+static u32 plat_stamp = 0xFFFFFFFFu;
+static struct { s_model *m; signed char v; } plat_cap[512];
+
+static int plat_model_cap(s_model *m)
+{
+    unsigned h = (unsigned)(((size_t)m >> 4) * 2654435761u) & 511;
+    int k;
+    while(plat_cap[h].m && plat_cap[h].m != m) h = (h + 1) & 511;
+    if(!plat_cap[h].m)
+    {
+        plat_cap[h].m = m;
+        plat_cap[h].v = 0;
+        for(k = 0; k < max_animations; k++)
+        {
+            if(m->animation[k] && m->animation[k]->platform)
+            {
+                plat_cap[h].v = 1;
+                break;
+            }
+        }
+    }
+    return plat_cap[h].v;
+}
+
+static void plat_refresh(void)
+{
+    int i;
+    if(plat_stamp == (u32)time && plat_emax == ent_max) return;
+    plat_stamp = (u32)time;
+    plat_emax = ent_max;
+    plat_n = 0;
+    for(i = 0; i < ent_max; i++)
+    {
+        entity *e = ent_list[i];
+        if(e->exists && e->model && plat_model_cap(e->model))
+        {
+            float x0 = -1e9f, x1 = 1e9f, z0 = -1e9f, z1 = 1e9f;
+            if(plat_n >= PLAT_MAX) { plat_over = 1; break; }
+            if(e->animation && e->animation->platform && e->animation->platform[e->animpos][7])
+            {
+                float *p = e->animation->platform[e->animpos];
+                float lo = p[2], hi = p[2];
+                int k;
+                for(k = 3; k < 6; k++) { if(p[k] < lo) lo = p[k]; if(p[k] > hi) hi = p[k]; }
+                x0 = e->position.x + p[0] + lo - 8;
+                x1 = e->position.x + p[0] + hi + 8;
+                z1 = e->position.z + p[1] + 8;
+                z0 = e->position.z + p[1] - p[6] - 8;
+            }
+            plat_bx0[plat_n] = x0; plat_bx1[plat_n] = x1; plat_bz0[plat_n] = z0; plat_bz1[plat_n] = z1;
+            plat_list[plat_n++] = e;
+        }
+    }
+}
+/* con demasiadas plataformas (no deberia pasar) se vuelve al recorrido completo */
+#define PLN()  (plat_refresh(), plat_over ? ent_max : plat_n)
+#define PL(i)  (plat_over ? ent_list[i] : plat_list[i])
+#define PLNEAR(i, x, z) (plat_over || ((x) > plat_bx0[i] && (x) < plat_bx1[i] && (z) > plat_bz0[i] && (z) < plat_bz1[i]))
+#else
+#define PLN()  ent_max
+#define PL(i)  ent_list[i]
+#define PLNEAR(i, x, z) 1
+#endif
+
 //find the first platform between these 2 altitudes
 entity *check_platform_between(float x, float z, float amin, float amax, entity *exclude)
 {
@@ -17162,11 +17429,11 @@ entity *check_platform_between(float x, float z, float amin, float amax, entity 
         return NULL;
     }
 
-    for(i = 0; i < ent_max; i++)
+    for(i = 0; i < PLN(); i++)
     {
-        if(ent_list[i]->exists && testplatform(ent_list[i], x, z, exclude) )
+        if(PL(i)->exists && PLNEAR(i, x, z) && testplatform(PL(i), x, z, exclude) )
         {
-            plat = ent_list[i];
+            plat = PL(i);
             if(plat->position.y <= amax && plat->position.y + plat->animation->platform[plat->animpos][7] > amin)
             {
                 return plat;
@@ -17190,11 +17457,11 @@ entity *check_platform_above(float x, float z, float a, entity *exclude)
 
     mina = 9999999;
     ind = -1;
-    for(i = 0; i < ent_max; i++)
+    for(i = 0; i < PLN(); i++)
     {
-        if(ent_list[i]->exists && testplatform(ent_list[i], x, z, exclude) )
+        if(PL(i)->exists && PLNEAR(i, x, z) && testplatform(PL(i), x, z, exclude) )
         {
-            plat = ent_list[i];
+            plat = PL(i);
             if(plat->position.y >= a && plat->position.y < mina)
             {
                 mina = plat->position.y;
@@ -17202,7 +17469,7 @@ entity *check_platform_above(float x, float z, float a, entity *exclude)
             }
         }
     }
-    return (ind >= 0) ? ent_list[ind] : NULL;
+    return (ind >= 0) ? PL(ind) : NULL;
 }
 
 //find a highest platform below this altitude
@@ -17219,11 +17486,11 @@ entity *check_platform_below(float x, float z, float a, entity *exclude)
 
     maxa = MIN_INT;
     ind = -1;
-    for(i = 0; i < ent_max; i++)
+    for(i = 0; i < PLN(); i++)
     {
-        if(ent_list[i]->exists && testplatform(ent_list[i], x, z, exclude) )
+        if(PL(i)->exists && PLNEAR(i, x, z) && testplatform(PL(i), x, z, exclude) )
         {
-            plat = ent_list[i];
+            plat = PL(i);
             if(plat->position.y + plat->animation->platform[plat->animpos][7] <= a &&
                     plat->position.y + plat->animation->platform[plat->animpos][7] > maxa)
             {
@@ -17232,7 +17499,7 @@ entity *check_platform_below(float x, float z, float a, entity *exclude)
             }
         }
     }
-    return (ind >= 0) ? ent_list[ind] : NULL;
+    return (ind >= 0) ? PL(ind) : NULL;
 }
 
 entity *check_platform_above_entity(entity *e)
@@ -17256,11 +17523,11 @@ entity *check_platform_above_entity(entity *e)
 
     mina = 9999999;
     ind = -1;
-    for(i = 0; i < ent_max; i++)
+    for(i = 0; i < PLN(); i++)
     {
-        if(ent_list[i]->exists && testplatform(ent_list[i], e->position.x, e->position.z, e) )
+        if(PL(i)->exists && PLNEAR(i, e->position.x, e->position.z) && testplatform(PL(i), e->position.x, e->position.z, e) )
         {
-            plat = ent_list[i];
+            plat = PL(i);
             if(plat->position.y + plat->animation->platform[plat->animpos][7] > e->position.y + heightvar && plat->position.y < mina)
             {
                 mina = plat->position.y;
@@ -17268,7 +17535,7 @@ entity *check_platform_above_entity(entity *e)
             }
         }
     }
-    return (ind >= 0) ? ent_list[ind] : NULL;
+    return (ind >= 0) ? PL(ind) : NULL;
 }
 
 entity *check_platform_below_entity(entity *e)
@@ -17284,11 +17551,11 @@ entity *check_platform_below_entity(entity *e)
 
     maxa = MIN_INT;
     ind = -1;
-    for(i = 0; i < ent_max; i++)
+    for(i = 0; i < PLN(); i++)
     {
-        if(ent_list[i]->exists && testplatform(ent_list[i], e->position.x, e->position.z, e) )
+        if(PL(i)->exists && PLNEAR(i, e->position.x, e->position.z) && testplatform(PL(i), e->position.x, e->position.z, e) )
         {
-            plat = ent_list[i];
+            plat = PL(i);
             a = plat->position.y + plat->animation->platform[plat->animpos][7];
             if(a < e->position.y + 4 && plat->position.y < e->position.y  && a > maxa)
             {
@@ -17297,7 +17564,7 @@ entity *check_platform_below_entity(entity *e)
             }
         }
     }
-    return (ind >= 0) ? ent_list[ind] : NULL;
+    return (ind >= 0) ? PL(ind) : NULL;
 }
 
 // find the 1st platform entity here
@@ -17309,11 +17576,11 @@ entity *check_platform(float x, float z, entity *exclude)
         return NULL;
     }
 
-    for(i = 0; i < ent_max; i++)
+    for(i = 0; i < PLN(); i++)
     {
-        if(ent_list[i]->exists && testplatform(ent_list[i], x, z, exclude))
+        if(PL(i)->exists && PLNEAR(i, x, z) && testplatform(PL(i), x, z, exclude))
         {
-            return ent_list[i];
+            return PL(i);
         }
     }
     return NULL;
@@ -17410,7 +17677,7 @@ int testmove(entity *ent, float sx, float sz, float x, float z)
     //-----------end of platform checking------------------
 
     // ------------------ wall checking ---------------------
-    if(ent->modeldata.subject_to_wall > 0 && (wall = checkwall_below(x, z, 999999)) >= 0 && level->walls[wall].height > ent->position.y)
+    if(ent->modeldata.subject_to_wall > 0 && (wall = compat_wall_block(ent, sx, x, z)) >= 0)
     {
         if(validanim(ent, ANI_JUMP) && sz < level->walls[wall].z && sz > level->walls[wall].z - level->walls[wall].depth) //Can jump?
         {
@@ -18445,7 +18712,10 @@ void adjust_base(entity *e, entity **pla)
         //find a wall below us
         if(self->modeldata.subject_to_wall > 0)
         {
-            wall = checkwall_below(self->position.x, self->position.z, 9999999);
+            /* compat 2397/r2509: solo paredes A LA ALTURA o POR DEBAJO de la entidad. La 4111 usaba
+               9999999 (cualquier pared bajo x,z): si Arthur se solapa con el borde de una lapida o
+               de la pared de un foso estando mas bajo, lo subia encima de golpe */
+            wall = checkwall_below(self->position.x, self->position.z, self->position.y + 0.1f);
         }
         else
         {
@@ -19082,16 +19352,36 @@ void check_move(entity *e)
     self = tempself;
 }
 
+#ifdef DC
+extern unsigned dc_ph_us[12];
+extern int dc_profile;
+#define PHX(k, stmt) do { if(dc_profile) { uint64 _t = timer_us_gettime64(); stmt; dc_ph_us[k] += (unsigned)(timer_us_gettime64() - _t); } else { stmt; } } while(0)
+#else
+#define PHX(k, stmt) stmt
+#endif
 void ent_post_update(entity *e)
 {
-    check_gravity(e);// check gravity
-    check_move(e);
+    PHX(8, check_gravity(e));// check gravity
+    PHX(9, check_move(e));
 
     if(e->binding.ent)
     {
         adjust_bind(e);
     }
 }
+
+#ifdef DC
+/* compat: las plataformas "floor" son estaticas (antigravity 100, sin movimiento ni ataques). Pasada su creacion
+   se actualizan completas solo 1 de cada 8 ticks (animacion, IA, ataque, gravedad, base...). Su script (la parte
+   del jugador y del enemigo, hecha en nativo en compat_floor_idle) se sigue ejecutando en CADA tick. */
+static int compat_floor_dormant(entity *e)
+{
+    return e->modeldata.name[0] == 'f' && !strcmp(e->modeldata.name, "floor") &&
+           (u32)(time - e->timestamp) > 16 && ((time + (u32)(((size_t)e) >> 5)) & 7) != 0;
+}
+#else
+#define compat_floor_dormant(e) 0
+#endif
 
 // arrenge the list reduce its length
 void arrange_ents()
@@ -19106,7 +19396,7 @@ void arrange_ents()
     {
         for(i = 0; i < ent_max; i++)
         {
-            if(ent_list[i]->exists)
+            if(ent_list[i]->exists && !compat_floor_dormant(ent_list[i]))
             {
                 ent_post_update(ent_list[i]);
             }
@@ -19127,7 +19417,7 @@ void arrange_ents()
                 ent_list[ind] = temp;
                 ind++;
             }
-            if(ent_list[i]->exists)
+            if(ent_list[i]->exists && !compat_floor_dormant(ent_list[i]))
             {
                 ent_post_update(ent_list[i]);
             }
@@ -19142,6 +19432,43 @@ void arrange_ents()
 
 // Update all entities that wish to think or animate in this cycle.
 // All loops are separated because "self" might die during a pass.
+#ifdef DC
+/* medida: entidades vivas por modelo (las 12 mas numerosas) */
+void dc_ent_census(void)
+{
+    char names[40][24];
+    int cnt[40], n = 0, i, k, a, best;
+    char used[40];
+    for(i = 0; i < ent_max; i++)
+    {
+        entity *e = ent_list[i];
+        if(!e->exists) continue;
+        for(k = 0; k < n && strcmp(names[k], e->modeldata.name); k++);
+        if(k == n && n < 40)
+        {
+            strncpy(names[n], e->modeldata.name, 23);
+            names[n][23] = 0;
+            cnt[n++] = 0;
+        }
+        if(k < n) cnt[k]++;
+    }
+    memset(used, 0, sizeof(used));
+    printf("   entidades vivas %d/%d: ", ent_count, ent_max);
+    for(a = 0; a < 12; a++)
+    {
+        best = -1;
+        for(k = 0; k < n; k++) if(!used[k] && (best < 0 || cnt[k] > cnt[best])) best = k;
+        if(best < 0) break;
+        used[best] = 1;
+        printf("%s %d; ", names[best], cnt[best]);
+    }
+    printf("\n");
+}
+unsigned dc_ph_us[12], dc_ticks = 0;     /* medida: tiempo por fase de la logica en el cuadro */
+#define PH(k, stmt) do { if(dc_profile) { uint64 _t = timer_us_gettime64(); stmt; dc_ph_us[k] += (unsigned)(timer_us_gettime64() - _t); } else { stmt; } } while(0)
+#else
+#define PH(k, stmt) stmt
+#endif
 void update_ents()
 {
     int i;
@@ -19150,10 +19477,15 @@ void update_ents()
         if(ent_list[i]->exists && time != ent_list[i]->timestamp)// dont update fresh entity
         {
             self = ent_list[i];
+            if(compat_floor_dormant(self))
+            {
+                execute_updateentity_script(self);    /* solo su script (nativo): el resto, 1 de cada 8 ticks */
+                continue;
+            }
             self->update_mark = 0;
             if(level)
             {
-                check_lost();    // check lost caused by level scrolling or lifespan
+                PH(0, check_lost());    // check lost caused by level scrolling or lifespan
             }
             if(!self->exists)
             {
@@ -19166,22 +19498,22 @@ void update_ents()
             }
             else
             {
-                execute_updateentity_script(self);// execute a script
+                PH(1, execute_updateentity_script(self));// execute a script
                 if(!self->exists)
                 {
                     continue;
                 }
-                check_ai();// check ai
+                PH(2, check_ai());// check ai
                 if(!self->exists)
                 {
                     continue;
                 }
-                update_animation(); // if not frozen, update animation
+                PH(3, update_animation()); // if not frozen, update animation
                 if(!self->exists)
                 {
                     continue;
                 }
-                check_attack();// Collission detection
+                PH(4, check_attack());// Collission detection
                 if(!self->exists)
                 {
                     continue;
@@ -19192,7 +19524,7 @@ void update_ents()
             }
         }
     }//end of for
-    arrange_ents();
+    PH(5, arrange_ents());
     /*
     if(time>=nextplan){
     	plan();
@@ -22478,7 +22810,7 @@ int common_trymove(float xdir, float zdir)
     if(self->modeldata.subject_to_wall)
     {
 
-        if(xdir && (wall = checkwall_below(x, self->position.z, 999999)) >= 0 && level->walls[wall].height > self->position.y)
+        if(xdir && (wall = compat_wall_block(self, self->position.x, x, self->position.z)) >= 0)
         {
             xdir = 0;
             execute_onblockw_script(self, 1, (double)level->walls[wall].height);
@@ -28214,6 +28546,67 @@ void update_scroller()
     }
 #ifdef DC
     compat_stream_step();
+    static int compat_god = -1;
+    if(compat_god < 0) compat_god = testpackfile("data/dcdebug.txt", packfile) >= 0;
+    if(compat_god)
+    {
+        /* compat-debug (SOLO pruebas, data/dcdebug.txt): jugadores invulnerables (los golpes no les tocan) */
+        int pi;
+        for(pi = 0; pi < MAX_PLAYERS; pi++)
+            if(player[pi].ent && player[pi].ent->exists)
+            {
+                player[pi].ent->invincible = 1;
+                player[pi].ent->invinctime = time + GAME_SPEED * 10;
+            }
+        /* player.c del mod cuenta en la global "it" el tiempo invencible y a los 10000 hace
+           jumptobranch("st1") (reinicia la fase): con la inmunidad fija hay que tenerlo a cero */
+        {
+            ScriptVariant zero;
+            ScriptVariant_Init(&zero);
+            ScriptVariant_ChangeType(&zero, VT_INTEGER);
+            zero.lVal = 0;
+            Varlist_SetByName(&global_var_list, "it", &zero);
+        }
+        /* data/dcskip.txt = X (SOLO pruebas): una vez, al empezar la primera fase, salta la camara y el jugador
+           a la posicion X sin generar lo anterior (para medir el jefe sin jugar todo el nivel) */
+        {
+            static int skip = -2;
+            if(skip == -2)
+            {
+                char b[16];
+                int h = openpackfile("data/dcskip.txt", packfile), n = 0;
+                skip = -1;
+                if(h >= 0)
+                {
+                    n = readpackfile(h, b, sizeof(b) - 1);
+                    closepackfile(h);
+                    b[n > 0 ? n : 0] = 0;
+                    skip = atoi(b);
+                }
+            }
+            if(skip > 0 && player[0].ent && player[0].ent->exists && time > GAME_SPEED * 2)
+            {
+                int i = current_spawn;
+                while(i < level->numspawns && level->spawnpoints[i].at < skip) i++;
+                current_spawn = i;
+                advancex = (float)skip;
+                level->pos = skip;
+                player[0].ent->position.x = (float)skip + 120;
+                printf("[salto] camara en %d, siguiente aparicion %d de %d\n", skip, current_spawn, level->numspawns);
+                skip = -3;
+            }
+            if(skip == -3 || testpackfile("data/dcauto.txt", packfile) >= 0)   /* volcado de cuadros cada 30 s (no hay pausa ni fin de nivel) */
+            {
+                static u32 next = 0;
+                if(!next) next = time + GAME_SPEED * 30;
+                if(time >= next)
+                {
+                    next = time + GAME_SPEED * 30;
+                    dc_frame_dump("salto, cada 30 s");
+                }
+            }
+        }
+    }
 #endif
 
     if(current_spawn >= level->numspawns && !findent(TYPE_ENEMY) &&
@@ -29061,6 +29454,36 @@ void inputrefresh()
         pl->releasekeys = (playercontrolpointers[p]->keyflags | pl->keys) - playercontrolpointers[p]->keyflags;
         pl->keys = playercontrolpointers[p]->keyflags;
         pl->newkeys = playercontrolpointers[p]->newkeyflags;
+#ifdef DC
+        {
+            /* piloto automatico (SOLO pruebas, data/dcauto.txt): el jugador 1 avanza a la derecha, ataca y salta
+               a intervalos, para medir un nivel entero sin jugarlo a mano */
+            static int auto_on = -1;
+            static u32 prev = 0;
+            static unsigned tick = 0;
+            if(auto_on < 0)
+            {
+                auto_on = testpackfile("data/dcauto.txt", packfile) >= 0;
+            }
+            if(auto_on && p == 0)
+            {
+                u32 h = FLAG_MOVERIGHT;
+                unsigned t = tick++;
+                if((t % 16) < 4)
+                {
+                    h |= FLAG_ATTACK;
+                }
+                if((t % 110) < 10)
+                {
+                    h |= FLAG_JUMP;
+                }
+                pl->releasekeys = (h | pl->keys) - h;
+                pl->keys = h;
+                pl->newkeys = h & ~prev;
+                prev = h;
+            }
+        }
+#endif
         pl->playkeys |= pl->newkeys;
         pl->playkeys &= pl->keys;
 
@@ -29228,9 +29651,12 @@ void update(int ingame, int usevwait)
 
         while(time < newtime)
         {
+#ifdef DC
+            dc_ticks++;
+#endif
             if(ingame == 1)
             {
-                update_scroller();
+                PH(6, update_scroller());
                 if(!freezeall)
                 {
                     if(level->settime > 0 || (level->type != 2 && !player[0].ent && !player[1].ent && !player[2].ent && !player[3].ent))
@@ -29248,10 +29674,10 @@ void update(int ingame, int usevwait)
                         }
                     }
                 }
-                update_scrolled_bg();
+                PH(7, update_scrolled_bg());
                 if(level->type != 2)
                 {
-                    updatestatus();
+                    PH(7, updatestatus());
                 }
             }
             if(ingame == 1 || selectScreen)
@@ -33623,6 +34049,8 @@ void openborMain(int argc, char **argv)
     loadsettings();
     startup();
 #ifdef DC
+    /* medida (solo bajo peticion): data/dcauto.txt (piloto automatico) o data/dcprof.txt activan los contadores */
+    dc_profile = testpackfile("data/dcprof.txt", packfile) >= 0;
     /* compat-boot (pruebas): data/dcboot.txt = nivel en que empezar (p. ej. data/levels/st1.txt).
        Sin logo, intro, menu ni mapa: se entra directamente en esa fase. */
     {
@@ -33641,6 +34069,14 @@ void openborMain(int argc, char **argv)
                     printf("[arranque] directo a %s\n", compat_boot_level);
                 }
             }
+        }
+        /* compat-debug (SOLO pruebas): data/dcdebug.txt activa los trucos de OpenBOR de salud y vidas
+           infinitas. Sin ese fichero en el pak, el juego va con su balance normal. */
+        if(testpackfile("data/dcdebug.txt", packfile) >= 0)
+        {
+            healthcheat = 1;
+            livescheat = 1;
+            printf("[depuracion] salud y vidas infinitas (data/dcdebug.txt)\n");
         }
     }
 #endif

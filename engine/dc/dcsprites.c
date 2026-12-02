@@ -46,6 +46,7 @@ typedef struct
     unsigned nat, conv, conv_us, conv_kb, scr_conv, scr_us, fb_nomap, fb_fill8, fb_over, writes, wait_us, entries;
     unsigned late, late_us;             /* sprites vacios descodificados tarde para la ruta antigua */
     unsigned soft;                      /* sprites dibujados por software (agua, mascara) */
+    unsigned polys, area, layers;       /* quads de sprites, su area en pixeles de pantalla, capas dibujadas */
 } frame_ctr;
 static frame_ctr fc;
 static int warned = 0;
@@ -904,19 +905,22 @@ static int pal_request(const unsigned short *cols, int fmt)
 
 /* banco para un fotograma con la paleta de dibujo; cache del cuadro por (paleta, grupo, silueta) */
 #define NAT_FCACHE 64
-static struct { const void *pal; int group; unsigned frame; short bank; } nat_fcache[NAT_FCACHE];
+static struct { const void *pal; int group; unsigned frame; short bank; char ovl; } nat_fcache[NAT_FCACHE];
 static int nat_nfc = 0;
 static unsigned nat_fc_frame = 0;
-static int nat_bank_for(nat_frame_t *nf, const unsigned *pal, int fill)
+/* ovl: banco para la mezcla overlay (2*src*dst): el indice transparente vale gris 0.5 para no tocar el fondo */
+#define OVL_GREY 0x4210
+static int nat_bank_for(nat_frame_t *nf, const unsigned *pal, int fill, int ovl)
 {
     unsigned short cols[256];
     int i, g, bank;
+    if(fill) ovl = 0;
     if(fill && nf->fmt == 2) { fc.fb_fill8++; return -1; }
     if((nat_test == 1 && nf->fmt == 2) || (nat_test == 2 && nf->half)) { fc.fb_over++; return -1; }
     g = nf->fmt == 1 ? (fill ? -2 : nf->group) : -1;
     if(nat_fc_frame != frame_no) { nat_fc_frame = frame_no; nat_nfc = 0; }
     for(i = 0; i < nat_nfc; i++)
-        if(nat_fcache[i].pal == (fill ? NULL : (const void *)pal) && nat_fcache[i].group == g)
+        if(nat_fcache[i].pal == (fill ? NULL : (const void *)pal) && nat_fcache[i].group == g && nat_fcache[i].ovl == ovl)
         {
             if(nat_fcache[i].bank < 0) fc.fb_over++;
             return nat_fcache[i].bank;
@@ -937,6 +941,7 @@ static int nat_bank_for(nat_frame_t *nf, const unsigned *pal, int fill)
         cols[0] = 0;
         for(i = 1; i < 256; i++) cols[i] = pal ? c32_to_1555(pal[i]) : (unsigned short)(0x8000 | (i >> 3) * 0x421);
     }
+    if(ovl) cols[0] = OVL_GREY;
     bank = pal_request(cols, nf->fmt);
     if(bank < 0) fc.fb_over++;
     if(nat_nfc < NAT_FCACHE)
@@ -944,6 +949,7 @@ static int nat_bank_for(nat_frame_t *nf, const unsigned *pal, int fill)
         nat_fcache[nat_nfc].pal = fill ? NULL : (const void *)pal;
         nat_fcache[nat_nfc].group = g;
         nat_fcache[nat_nfc].bank = bank;
+        nat_fcache[nat_nfc].ovl = (char)ovl;
         nat_nfc++;
     }
     return bank;
@@ -986,23 +992,83 @@ typedef struct
     unsigned frame;
     unsigned short ms10, logic10, draw10, nat, conv, conv10, scr, over, entries, writes, loads, load_ms;
     unsigned short vid10, vwait10, pwait10, rest10;     /* video_copy_screen, pvr_wait_ready, espera paletas, sin atribuir */
+    unsigned short snd10;                               /* hilo de sonido (mezcla + streams) durante el cuadro */
+    unsigned short polys, area_k, layers, larea_k;      /* quads/area (miles de px) de sprites y de capas */
+    unsigned short scr10, scrn, spw10, spwn, sfx10, sfxn;   /* scripts, spawn(), arrancar efectos: ms*10 y veces */
+    unsigned short ph10[12], ticks;                      /* ms*10 por fase de la logica y ticks del cuadro */
+    unsigned short mus10, scrmax10, fn10;               /* musica; el script mas lento; la funcion mas lenta */
+    char scrname[40], fnname[24];
     int camx;
 } slow_t;
 #define SLOW_MAX 200
 static slow_t slow[SLOW_MAX];
 static int nslow = 0, slow_lost = 0;
+static unsigned long long st_sum_us = 0; static unsigned st_nsum = 0;
 static unsigned st_frames, st_over, st_max_us, st_max_frame, st_nat, st_conv, st_conv_us, st_conv_kb, st_conv_max_us,
                 st_scr, st_fb_nomap, st_fb_fill8, st_fb_over, st_writes, st_wait_max, st_entries_max, st_late, st_late_us, st_soft;
 extern int compat_loads_n;
 extern unsigned compat_loads_ms;
 extern unsigned dc_vid_us, dc_vwait_us;
+extern volatile unsigned dc_snd_us;
+extern unsigned dc_layer_area, dc_layer_quads;
+extern unsigned dc_script_us, dc_script_n, dc_spawn_us, dc_spawn_n, dc_sfx_us, dc_sfx_n;
+extern unsigned dc_music_us, dc_script_max_us;
+extern unsigned dc_ph_us[12], dc_ticks;
+extern const char *dc_script_max_name;
+unsigned dc_fn_max_us = 0;
+char dc_fn_max_name[32];
 static int last_loads_n = 0;
 static unsigned last_loads_ms = 0;
+
+struct dc_sacc { char name[40]; unsigned long long us; unsigned n; } dc_sacc[48];
+int dc_sacc_n = 0;
+struct dc_facc { void *f; char name[28]; unsigned long long us; unsigned n; } dc_facc[64];
+int dc_facc_n = 0;
 
 void dc_frame_dump(const char *why)
 {
     int i;
     if(!st_frames) return;
+    {
+        extern void dc_ent_census(void);
+        dc_ent_census();
+    }
+    {
+        /* los 10 scripts que mas tiempo han gastado desde el ultimo volcado */
+        int a, k, best;
+        char used[48];
+        memset(used, 0, sizeof(used));
+        printf("   scripts por tiempo total (%u cuadros): ", st_frames);
+        for(k = 0; k < 10; k++)
+        {
+            const char *nm, *sl;
+            best = -1;
+            for(a = 0; a < dc_sacc_n; a++)
+                if(!used[a] && (best < 0 || dc_sacc[a].us > dc_sacc[best].us)) best = a;
+            if(best < 0) break;
+            used[best] = 1;
+            nm = dc_sacc[best].name;
+            sl = strrchr(nm, '/');
+            printf("%s %llu ms/%u; ", sl ? sl + 1 : nm, dc_sacc[best].us / 1000, dc_sacc[best].n);
+        }
+        printf("\n");
+        dc_sacc_n = 0;
+        memset(used, 0, sizeof(used));
+        printf("   funciones del motor por tiempo total: ");
+        for(k = 0; k < 10; k++)
+        {
+            best = -1;
+            for(a = 0; a < dc_facc_n && a < 48; a++)
+                if(!used[a] && (best < 0 || dc_facc[a].us > dc_facc[best].us)) best = a;
+            if(best < 0) break;
+            used[best] = 1;
+            printf("%s %llu ms/%u; ", dc_facc[best].name, dc_facc[best].us / 1000, dc_facc[best].n);
+        }
+        printf("\n");
+        for(a = 0; a < dc_facc_n; a++) { dc_facc[a].us = 0; dc_facc[a].n = 0; }
+    }
+    if(st_nsum) printf("== MEDIA %s: %u.%u ms por cuadro = %u.%u fps (%u cuadros)\n", why, (unsigned)(st_sum_us / st_nsum / 1000), (unsigned)(st_sum_us / st_nsum / 100 % 10), (unsigned)(1000000ULL * st_nsum / st_sum_us), (unsigned)(10000000ULL * st_nsum / st_sum_us % 10), st_nsum);
+    st_sum_us = 0; st_nsum = 0;
     printf("== cuadros (%s): %u, por encima de 16.7 ms %u, maximo %u.%u ms (cuadro %u); ruta %s\n", why, st_frames, st_over,
            st_max_us / 1000, (st_max_us / 100) % 10, st_max_frame, nat_on == 1 ? "NATIVA" : "antigua");
     printf("   sprites nativos dibujados %u; a la ruta antigua: sin fotograma nativo %u, silueta PAL8 %u, sin banco libre %u\n",
@@ -1015,18 +1081,30 @@ void dc_frame_dump(const char *why)
            st_conv, st_conv_us / 1000, st_conv_kb, st_conv_max_us / 1000, (st_conv_max_us / 100) % 10, st_scr);
     printf("   paletas: maximo de entradas a la vez %u (de %d libres para sprites), bancos escritos %u, espera al render la peor %u us\n",
            st_entries_max, 1024 - slot_base * 16, st_writes, st_wait_max);
+    {
+        extern int mr_misses, mr_prefetched;
+        printf("   musica: bloques leidos por delante %d, lecturas en el hilo del juego %d\n", mr_prefetched, mr_misses);
+    }
     if(nslow)
-        printf("   cuadro    ms logica dibujo video espPVR espPal resto | nativos conv ms  pant desb | entradas escritos | cargas ms | camara\n");
+        printf("   cuadro    ms logica dibujo video espPVR espPal resto | nativos conv ms  pant desb | entradas escritos | cargas ms | camara | sonido | quads area capas\n");
+    /* anillo: se guardan los ULTIMOS SLOW_MAX cuadros lentos (el final del nivel, p. ej. el jefe) */
     for(i = 0; i < nslow; i++)
     {
-        slow_t *s = &slow[i];
-        printf("   %6u %4u.%u %4u.%u %4u.%u %3u.%u %4u.%u %4u.%u %4u.%u | %7u %4u %3u.%u %4u %4u | %8u %8u | %6u %5u | %d\n", s->frame,
+        slow_t *s = &slow[slow_lost ? (slow_lost + i) % SLOW_MAX : i];
+        printf("   %6u %4u.%u %4u.%u %4u.%u %3u.%u %4u.%u %4u.%u %4u.%u | %7u %4u %3u.%u %4u %4u | %8u %8u | %6u %5u | %d | %u.%u | spr %u %uk capas %u %uk | scripts %u.%u/%u spawn %u.%u/%u sfx %u.%u/%u musica %u.%u | peor script %u.%u %s | funcion %u.%u %s | ticks %u fases %u.%u %u.%u %u.%u %u.%u %u.%u %u.%u %u.%u %u.%u grav %u.%u mov %u.%u\n", s->frame,
                s->ms10 / 10, s->ms10 % 10, s->logic10 / 10, s->logic10 % 10, s->draw10 / 10, s->draw10 % 10,
                s->vid10 / 10, s->vid10 % 10, s->vwait10 / 10, s->vwait10 % 10, s->pwait10 / 10, s->pwait10 % 10,
                s->rest10 / 10, s->rest10 % 10,
-               s->nat, s->conv, s->conv10 / 10, s->conv10 % 10, s->scr, s->over, s->entries, s->writes, s->loads, s->load_ms, s->camx);
+               s->nat, s->conv, s->conv10 / 10, s->conv10 % 10, s->scr, s->over, s->entries, s->writes, s->loads, s->load_ms, s->camx,
+               s->snd10 / 10, s->snd10 % 10, s->polys, s->area_k, s->layers, s->larea_k,
+               s->scr10 / 10, s->scr10 % 10, s->scrn, s->spw10 / 10, s->spw10 % 10, s->spwn, s->sfx10 / 10, s->sfx10 % 10, s->sfxn,
+               s->mus10 / 10, s->mus10 % 10, s->scrmax10 / 10, s->scrmax10 % 10, s->scrname, s->fn10 / 10, s->fn10 % 10, s->fnname,
+               s->ticks, s->ph10[0] / 10, s->ph10[0] % 10, s->ph10[1] / 10, s->ph10[1] % 10, s->ph10[2] / 10, s->ph10[2] % 10,
+               s->ph10[3] / 10, s->ph10[3] % 10, s->ph10[4] / 10, s->ph10[4] % 10, s->ph10[5] / 10, s->ph10[5] % 10,
+               s->ph10[6] / 10, s->ph10[6] % 10, s->ph10[7] / 10, s->ph10[7] % 10,
+               s->ph10[8] / 10, s->ph10[8] % 10, s->ph10[9] / 10, s->ph10[9] % 10);
     }
-    if(slow_lost) printf("   (%d cuadros lentos mas sin sitio)\n", slow_lost);
+    if(slow_lost) printf("   (%d cuadros lentos anteriores no mostrados)\n", slow_lost);
     nslow = slow_lost = 0;
     st_frames = st_over = st_max_us = st_max_frame = st_nat = st_conv = st_conv_us = st_conv_kb = st_conv_max_us = 0;
     st_scr = st_fb_nomap = st_fb_fill8 = st_fb_over = st_writes = st_wait_max = st_entries_max = 0;
@@ -1044,6 +1122,7 @@ void dc_frame_end(unsigned frame_us, unsigned logic_us, unsigned draw_us)
     last_loads_n = compat_loads_n;
     last_loads_ms = compat_loads_ms;
     st_frames++;
+    if(frame_us < 500000) { st_sum_us += frame_us; st_nsum++; }
     if(frame_us > 17500) st_over++;
     if(frame_us > st_max_us) { st_max_us = frame_us; st_max_frame = frame_no; }
     st_nat += fc.nat; st_conv += fc.conv; st_conv_us += fc.conv_us; st_conv_kb += fc.conv_kb;
@@ -1055,9 +1134,10 @@ void dc_frame_end(unsigned frame_us, unsigned logic_us, unsigned draw_us)
     if(fc.entries > st_entries_max) st_entries_max = fc.entries;
     if(frame_us > 20000)
     {
-        if(nslow < SLOW_MAX)
         {
-            slow_t *s = &slow[nslow++];
+            slow_t *s;
+            if(nslow < SLOW_MAX) s = &slow[nslow++];
+            else s = &slow[(slow_lost++) % SLOW_MAX];
             s->frame = frame_no;
             s->ms10 = frame_us > 6553500 ? 65535 : frame_us / 100;
             s->logic10 = logic_us > 6553500 ? 65535 : logic_us / 100;
@@ -1074,9 +1154,31 @@ void dc_frame_end(unsigned frame_us, unsigned logic_us, unsigned draw_us)
                 s->rest10 = rest > 6553500 ? 65535 : rest / 100;
             }
             s->camx = (int)advancex;
+            s->snd10 = dc_snd_us > 6553500 ? 65535 : dc_snd_us / 100;
+            s->polys = fc.polys > 65535 ? 65535 : fc.polys;
+            s->area_k = fc.area / 1000 > 65535 ? 65535 : fc.area / 1000;
+            s->layers = dc_layer_quads > 65535 ? 65535 : dc_layer_quads;
+            s->larea_k = dc_layer_area / 1000 > 65535 ? 65535 : dc_layer_area / 1000;
+#define CLAMP16(v) ((v) > 65535 ? 65535 : (v))
+            s->scr10 = CLAMP16(dc_script_us / 100); s->scrn = CLAMP16(dc_script_n);
+            s->spw10 = CLAMP16(dc_spawn_us / 100); s->spwn = CLAMP16(dc_spawn_n);
+            s->sfx10 = CLAMP16(dc_sfx_us / 100); s->sfxn = CLAMP16(dc_sfx_n);
+            s->mus10 = CLAMP16(dc_music_us / 100); s->scrmax10 = CLAMP16(dc_script_max_us / 100);
+            strncpy(s->scrname, dc_script_max_name ? dc_script_max_name : "-", sizeof(s->scrname) - 1);
+            s->scrname[sizeof(s->scrname) - 1] = 0;
+            { int pi; for(pi = 0; pi < 12; pi++) s->ph10[pi] = CLAMP16(dc_ph_us[pi] / 100); s->ticks = CLAMP16(dc_ticks); }
+            s->fn10 = CLAMP16(dc_fn_max_us / 100);
+            strncpy(s->fnname, dc_fn_max_us ? dc_fn_max_name : "-", sizeof(s->fnname) - 1);
+            s->fnname[sizeof(s->fnname) - 1] = 0;
         }
-        else slow_lost++;
     }
+    dc_snd_us = 0;
+    dc_layer_area = dc_layer_quads = 0;
+    dc_script_us = dc_script_n = dc_spawn_us = dc_spawn_n = dc_sfx_us = dc_sfx_n = 0;
+    dc_music_us = dc_script_max_us = dc_fn_max_us = 0;
+    memset(dc_ph_us, 0, sizeof(dc_ph_us));
+    dc_ticks = 0;
+    dc_script_max_name = NULL;
     memset(&fc, 0, sizeof(fc));
     dc_vid_us = dc_vwait_us = 0;
     if(pause && !was_paused) dc_frame_dump("pausa");
@@ -1223,7 +1325,7 @@ static int blend_of(int alpha)
     case 1: return 2;
     case 2: return 3;
     case 5: return 4;
-    case 3:
+    case 3: return 5;   /* overlay: aprox. 2*src*dst (gris 128 = sin cambio, oscuros siguen oscuros) */
     case 4:
     case 6: return 1;
     default: return 0;
@@ -1291,17 +1393,18 @@ static void emit_one_sprite(int x, int y, s_sprite *s, s_drawmethod *dm, int fla
     const unsigned *pal;
     nat_frame_t *nf, *nf0;
     float zx = 1, zy = 1, cx, cy, l, tp, r, b, shift = 0, uw, vh;
-    int fill, i, rot = 0, bank = -1, stub;
+    int fill, i, rot = 0, bank = -1, stub, mode;
     if(ncmds >= MAX_CMDS) return;
     if(flag && (!dm->scalex || !dm->scaley)) return;
     fill = flag && dm->fillcolor != TRANSPARENT_IDX;
     pal = (const unsigned *)((flag && dm->table) ? dm->table : s->palette);
+    mode = flag ? blend_of(dm->alpha) : 0;
     nf = nat_on == 1 ? nat_lookup(s) : NULL;
     nf0 = nf;
     stub = nat_last_stub;
     if(nf)
     {
-        bank = nat_bank_for(nf, pal, fill);
+        bank = nat_bank_for(nf, pal, fill, mode == 5);
         if(bank < 0) nf = NULL;
         else { t = &nat_te[nf->page]; fc.nat++; }
     }
@@ -1377,7 +1480,9 @@ static void emit_one_sprite(int x, int y, s_sprite *s, s_drawmethod *dm, int fla
         }
         if(!clip_axis(c, x0, y0, x1, y1)) return;
     }
-    c->mode = flag ? blend_of(dm->alpha) : 0;
+    /* overlay sin banco nativo (textura de la ruta antigua, transparente = 0): como antes, a la mitad */
+    if(mode == 5 && (!nf || fill)) mode = 1;
+    c->mode = mode;
     c->col = fill ? (dm->fillcolor & 0xFFFFFF) : 0xFFFFFF;
     ncmds++;
 }
@@ -1442,6 +1547,7 @@ void dc_spr_emit_screen(int x, int y, int z, int sortid, void *screen, void *dra
     c->v[0] = c->v[1] = 0; c->v[2] = c->v[3] = (float)sc->height / t->th;
     if(!clip_axis(c, 0, 0, clip_w, clip_h)) return;
     c->mode = flag ? blend_of(dm->alpha) : 0;
+    if(c->mode == 5) c->mode = 1;   /* overlay en pantallas: transparente = 0, se queda a la mitad */
     c->col = 0xFFFFFF;
     ncmds++;
 }
@@ -1508,6 +1614,10 @@ static void set_blend(pvr_poly_cxt_t *cxt, int mode)
         cxt->blend.src = PVR_BLEND_ONE;
         cxt->blend.dst = PVR_BLEND_ONE;
         break;
+    case 5:     /* overlay aproximado: src*dst + dst*src (en el destino DESTCOLOR = color de la fuente) */
+        cxt->blend.src = PVR_BLEND_DESTCOLOR;
+        cxt->blend.dst = PVR_BLEND_DESTCOLOR;
+        break;
     default:    /* normal y mitad: premultiplicado */
         cxt->blend.src = PVR_BLEND_ONE;
         cxt->blend.dst = PVR_BLEND_INVSRCALPHA;
@@ -1532,9 +1642,12 @@ void dc_spr_draw_all(float scale, float sx0, float sy0, float bright)
         {
             dc_layer_draw_item(c->layer, scale, sx0, sy0, bright);
             cur_t = (tex_entry *)1; cur_mode = -1; cur_tex = -1;
+            fc.layers++;
             continue;
         }
         if(c->textured && (!c->t || !c->t->used)) continue;
+        fc.polys++;
+        fc.area += (unsigned)(fabsf((c->x[1] - c->x[0]) * (c->y[2] - c->y[0])) * scale * scale);
         if(c->t != cur_t || c->mode != cur_mode || c->textured != cur_tex ||
            (c->textured && (c->bank != cur_bank || c->point != cur_point)))
         {

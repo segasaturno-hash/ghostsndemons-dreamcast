@@ -12,6 +12,9 @@
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
+#ifdef DC
+#include <arch/timer.h>
+#endif
 
 void Interpreter_Init(Interpreter *pinterpreter, LPCSTR name, List *pflist)
 {
@@ -247,7 +250,62 @@ HRESULT Interpreter_Call(Interpreter *pinterpreter)
     {
         pretvar = currentCall->theVal;
         // ScriptVariant_Clear(pretvar); // commenting this out since ScriptVariant_ChangeType is now doing the job
+#ifdef DC
+        {
+            /* medida: la funcion del motor mas lenta llamada desde scripts en el cuadro (solo si > 2 ms) */
+            extern unsigned dc_fn_max_us;
+            extern char dc_fn_max_name[32];
+            extern int dc_profile;
+            uint64 t0 = dc_profile ? timer_us_gettime64() : 0;
+            unsigned us;
+            hr = currentCall->functionRef((ScriptVariant **)currentCall->theRefList->solidlist, &(pretvar), (int)currentCall->theRef->lVal);
+            us = dc_profile ? (unsigned)(timer_us_gettime64() - t0) : 0;
+            if(dc_profile)
+            {
+                /* acumulado por funcion del motor (se imprime en el volcado) */
+                extern struct dc_facc { void *f; char name[28]; unsigned long long us; unsigned n; } dc_facc[64];
+                extern int dc_facc_n;
+                int q;
+                for(q = 0; q < dc_facc_n && dc_facc[q].f != (void *)currentCall->functionRef; q++);
+                if(q == dc_facc_n && dc_facc_n < 64)
+                {
+                    dc_facc[q].f = (void *)currentCall->functionRef;
+                    if(List_Includes(pinterpreter->ptheFunctionList, currentCall->functionRef))
+                        strncpy(dc_facc[q].name, List_GetName(pinterpreter->ptheFunctionList), 27);
+                    else strcpy(dc_facc[q].name, "?");
+                    dc_facc[q].name[27] = 0;
+                    dc_facc[q].us = 0;
+                    dc_facc[q].n = 0;
+                    dc_facc_n++;
+                }
+                if(q < dc_facc_n) { dc_facc[q].us += us; dc_facc[q].n++; }
+            }
+            /* compat: openborconstant("ANI_X") con un literal devuelve siempre lo mismo (~670 llamadas por cuadro en
+               st2). La primera vez que da un entero, la llamada pasa a NOOP y su valor (ya calculado en theVal) se
+               queda: el argumento es el theVal de la CONSTSTR justo anterior, que es lo que distingue un literal de
+               una variable (velo.c llama con variables y esas NO se pliegan). */
+            if(!FAILED(hr) && (void *)currentCall->functionRef == (void *)openbor_transconst && pretvar &&
+                    pretvar->vt == VT_INTEGER && currentCall->theRef && currentCall->theRef->lVal == 1 &&
+                    currentCall->theRefList && currentCall->theRefList->size == 1)
+            {
+                Instruction *prev = pCurrentCall[-1];
+                if(prev && prev->OpCode == CONSTSTR && prev->theVal == (ScriptVariant *)currentCall->theRefList->solidlist[0])
+                {
+                    currentCall->OpCode = NOOP;
+                }
+            }
+            if(us > 2000 && us > dc_fn_max_us)
+            {
+                dc_fn_max_us = us;
+                if(List_Includes(pinterpreter->ptheFunctionList, currentCall->functionRef))
+                    strncpy(dc_fn_max_name, List_GetName(pinterpreter->ptheFunctionList), 31);
+                else strcpy(dc_fn_max_name, "?");
+                dc_fn_max_name[31] = 0;
+            }
+        }
+#else
         hr = currentCall->functionRef((ScriptVariant **)currentCall->theRefList->solidlist, &(pretvar), (int)currentCall->theRef->lVal);
+#endif
         if(FAILED(hr))
         {
             /* compat-2397 tolerante: registrar y seguir en vez de apagar el motor */

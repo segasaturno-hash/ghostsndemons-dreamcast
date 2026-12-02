@@ -103,12 +103,16 @@ static void *lfx_cb(snd_stream_hnd_t hnd, int need, int *got)
         if(L->loop) L->pos = 0;
         else { L->state = 2; return NULL; }
     }
+    if(need > LFX_BUF) need = LFX_BUF;
     n = L->bytes - L->pos;
     if(n > need) n = need;
-    if(n > LFX_BUF) n = LFX_BUF;
     memcpy(lfx_buf[i], L->data + L->pos, n);
+    /* se entrega SIEMPRE lo pedido: un trozo final mas corto deja la escritura en la RAM de sonido en una
+       posicion no alineada y el DMA G2 falla ("Unaligned g2bus DMA"). El relleno es silencio ADPCM
+       (0x80: un nibble sube y el otro baja lo mismo) */
+    if(n < need) memset(lfx_buf[i] + n, 0x80, need - n);
     L->pos += n;
-    *got = n;
+    *got = need;
     return lfx_buf[i];
 }
 
@@ -189,8 +193,16 @@ static void lfx_stop_wait(int i)
 #define		MAX_SOUND_LEN		0xFFFFF
 #define		CHANNEL_PLAYING		1
 #define		CHANNEL_LOOPING		2
+#ifdef DC
+/* compat: rellenos mas pequenos y mas a menudo: descodificar 16K muestras de golpe costaba 3,3 ms y
+   hacia perder un vsync cada ~11 cuadros (medido). 8 x 8K = 64K muestras: el mismo margen que antes
+   (con 8 x 4K la musica podia quedarse sin datos en un paron y petardear). */
+#define		MUSIC_NUM_BUFFERS	8
+#define		MUSIC_BUF_SIZE		(8*1024)	// In samples
+#else
 #define		MUSIC_NUM_BUFFERS	4
 #define		MUSIC_BUF_SIZE		(16*1024)	// In samples
+#endif
 #define		SOUND_MONO			1
 #define		SOUND_STEREO		2
 
@@ -612,6 +624,10 @@ int sound_load_sample(char *filename, char *packfilename, int iLog)
         cache = &soundcache[(size_t)List_Retrieve(&samplelist)];
         if(!cache->sample.sampleptr)
         {
+#ifdef DC
+            static int nre = 0;
+            if(nre++ < 20) printf("[sonido] recarga del GD en juego: %s\n", convcache);
+#endif
             if(!sound_reload_sample(cache->index) && iLog)
             {
                 printf("sound_load_sample can't restore sampleptr from file '%s'!\n", filename);
@@ -657,6 +673,13 @@ void sound_unload_sample(int index)
     if(soundcache[index].sample.sampleptr != NULL)
     {
 #ifdef DC
+        /* compat: un efecto corto vive en la RAM de sonido (no ocupa RAM principal). Si se descarga, el
+           siguiente loadsample() de un script lo vuelve a leer del GD en mitad del juego (medido: 29 ms en
+           key.c). Se queda cargado mientras sobre RAM de sonido. */
+        if(soundcache[index].sample.aica == 1 && snd_mem_available() > 512 * 1024)
+        {
+            return;
+        }
         if(soundcache[index].sample.aica)
         {
             int c;
@@ -1037,9 +1060,18 @@ static void compat_aica_expire(int c)
     }
 }
 static int sound_play_sample_dc(int samplenum, unsigned int priority, int lvolume, int rvolume, unsigned int speed, int loop);
+unsigned dc_sfx_us = 0, dc_sfx_n = 0;     /* medida: tiempo en arrancar efectos por cuadro */
 int sound_play_sample(int samplenum, unsigned int priority, int lvolume, int rvolume, unsigned int speed)
 {
-    return sound_play_sample_dc(samplenum, priority, lvolume, rvolume, speed, 0);
+    extern int dc_profile;
+    uint64 t0;
+    int r;
+    if(!dc_profile) return sound_play_sample_dc(samplenum, priority, lvolume, rvolume, speed, 0);
+    t0 = timer_us_gettime64();
+    r = sound_play_sample_dc(samplenum, priority, lvolume, rvolume, speed, 0);
+    dc_sfx_us += (unsigned)(timer_us_gettime64() - t0);
+    dc_sfx_n++;
+    return r;
 }
 static int sound_play_sample_dc(int samplenum, unsigned int priority, int lvolume, int rvolume, unsigned int speed, int loop)
 #else
@@ -1372,6 +1404,188 @@ static char loop_index[2];
 static int loop_state_set;
 static u32 loop_offset;
 
+#ifdef DC
+/* compat-musica: el relleno de la musica leia 8 KB del GD en el hilo del juego cada ~0,75 s y paraba el
+   cuadro ~32 ms (medido). Un hilo de prioridad baja lee el fichero en bloques de 32 KB por delante de lo
+   que suena (los 2 siguientes y el bloque al que vuelve el bucle); el relleno copia de RAM. Si un bloque
+   no ha llegado a tiempo se lee como antes (contado en mr_misses). */
+#include <kos/mutex.h>
+#include <kos/sem.h>
+#include <kos/thread.h>
+#include <malloc.h>
+#define MR_BLK   (32 * 1024)
+#define MR_SLOTS 4
+typedef struct { int blk; volatile int state; int len; unsigned char *data; } mr_slot_t;   /* 0 vacio 1 leyendo 2 listo */
+static mr_slot_t mr[MR_SLOTS];
+static int mr_h = -1, mr_size = 0, mr_pos = 0, mr_loopblk = -1, mr_gen = 0, mr_up = 0;
+int mr_misses = 0, mr_prefetched = 0;
+static mutex_t mr_meta = MUTEX_INITIALIZER, mr_io = MUTEX_INITIALIZER;
+static semaphore_t mr_sem;
+
+static int mr_has(int b)
+{
+    int i;
+    for(i = 0; i < MR_SLOTS; i++) if(mr[i].state && mr[i].blk == b) return 1;
+    return 0;
+}
+
+static void *mr_thread(void *arg)
+{
+    (void)arg;
+    for(;;)
+    {
+        sem_wait(&mr_sem);
+        for(;;)
+        {
+            int cur, want[4], k, i, target = -1, victim = -1, gen, n, at;
+            mutex_lock(&mr_meta);
+            if(mr_h < 0) { mutex_unlock(&mr_meta); break; }
+            cur = mr_pos / MR_BLK;
+            want[0] = cur; want[1] = cur + 1; want[2] = cur + 2; want[3] = mr_loopblk;
+            for(k = 0; k < 4; k++)
+                if(want[k] >= 0 && want[k] * MR_BLK < mr_size && !mr_has(want[k])) { target = want[k]; break; }
+            if(target >= 0)
+                for(i = 0; i < MR_SLOTS && victim < 0; i++)
+                {
+                    if(mr[i].state == 1) continue;
+                    if(mr[i].state == 2)
+                    {
+                        for(k = 0; k < 4; k++) if(mr[i].blk == want[k]) break;
+                        if(k < 4) continue;     /* aun hace falta */
+                    }
+                    victim = i;
+                }
+            if(target < 0 || victim < 0) { mutex_unlock(&mr_meta); break; }
+            mr[victim].state = 1;
+            mr[victim].blk = target;
+            gen = mr_gen;
+            mutex_unlock(&mr_meta);
+            at = target * MR_BLK;
+            n = mr_size - at;
+            if(n > MR_BLK) n = MR_BLK;
+            mutex_lock(&mr_io);
+            if(seekpackfile(mr_h, at, SEEK_SET) == at) n = readpackfile(mr_h, mr[victim].data, n);
+            else n = -1;
+            mutex_unlock(&mr_io);
+            mutex_lock(&mr_meta);
+            if(gen != mr_gen || n <= 0) mr[victim].state = 0;
+            else { mr[victim].len = n; mr[victim].state = 2; mr_prefetched++; }
+            mutex_unlock(&mr_meta);
+        }
+    }
+    return NULL;
+}
+
+static void mr_close(void)
+{
+    int i, busy;
+    if(mr_h < 0) return;
+    mutex_lock(&mr_meta);
+    mr_h = -1;
+    mr_gen++;
+    mutex_unlock(&mr_meta);
+    do      /* el hilo puede estar leyendo: no se cierra el fichero hasta que suelte */
+    {
+        busy = 0;
+        mutex_lock(&mr_meta);
+        for(i = 0; i < MR_SLOTS; i++) if(mr[i].state == 1) busy = 1;
+        mutex_unlock(&mr_meta);
+        if(busy) thd_sleep(2);
+    } while(busy);
+    for(i = 0; i < MR_SLOTS; i++) mr[i].state = 0;
+}
+
+static void mr_open(int h, int loopat)
+{
+    int i, p;
+    mr_close();
+    if(!mr_up)
+    {
+        kthread_t *t;
+        for(i = 0; i < MR_SLOTS; i++) mr[i].data = memalign(32, MR_BLK);
+        for(i = 0; i < MR_SLOTS; i++) if(!mr[i].data) return;      /* sin RAM: como antes */
+        sem_init(&mr_sem, 0);
+        t = thd_create(1, mr_thread, NULL);
+        if(!t) return;
+        thd_set_prio(t, PRIO_DEFAULT + 2);
+        mr_up = 1;
+    }
+    p = seekpackfile(h, 0, SEEK_CUR);
+    mutex_lock(&mr_meta);
+    mr_size = seekpackfile(h, 0, SEEK_END);
+    seekpackfile(h, p, SEEK_SET);
+    mr_pos = p;
+    mr_loopblk = loopat / MR_BLK;
+    mr_gen++;
+    mr_h = h;
+    mutex_unlock(&mr_meta);
+    sem_signal(&mr_sem);
+}
+
+static int mr_read(int h, void *dst, int len)
+{
+    int done = 0;
+    if(h != mr_h) return readpackfile(h, dst, len);
+    while(done < len && mr_pos < mr_size)
+    {
+        int blk = mr_pos / MR_BLK, off = mr_pos % MR_BLK, k, i, loading = 0;
+        mr_slot_t *s = NULL;
+        mutex_lock(&mr_meta);
+        for(i = 0; i < MR_SLOTS; i++)
+            if(mr[i].blk == blk && mr[i].state)
+            {
+                if(mr[i].state == 2) s = &mr[i];
+                else loading = 1;
+            }
+        if(s && off < s->len)
+        {
+            k = s->len - off;
+            if(k > len - done) k = len - done;
+            memcpy((char *)dst + done, s->data + off, k);
+            mr_pos += k;
+            done += k;
+            mutex_unlock(&mr_meta);
+            continue;
+        }
+        mutex_unlock(&mr_meta);
+        if(loading) { thd_sleep(1); continue; }
+        /* no esta: se lee ahora, como antes */
+        mr_misses++;
+        k = len - done;
+        if(k > MR_BLK - off) k = MR_BLK - off;
+        mutex_lock(&mr_io);
+        if(seekpackfile(h, mr_pos, SEEK_SET) == mr_pos) k = readpackfile(h, (char *)dst + done, k);
+        else k = -1;
+        mutex_unlock(&mr_io);
+        if(k <= 0) break;
+        mr_pos += k;
+        done += k;
+    }
+    sem_signal(&mr_sem);
+    return done;
+}
+
+static int mr_seek(int h, int off, int whence)
+{
+    if(h != mr_h) return seekpackfile(h, off, whence);
+    mutex_lock(&mr_meta);
+    if(whence == SEEK_SET) mr_pos = off;
+    else if(whence == SEEK_CUR) mr_pos += off;
+    else mr_pos = mr_size + off;
+    if(mr_pos < 0) mr_pos = 0;
+    if(mr_pos > mr_size) mr_pos = mr_size;
+    off = mr_pos;
+    mutex_unlock(&mr_meta);
+    sem_signal(&mr_sem);
+    return off;
+}
+#define MUS_READ(h, b, l)  mr_read(h, b, l)
+#define MUS_SEEK(h, o, w)  mr_seek(h, o, w)
+#else
+#define MUS_READ(h, b, l)  readpackfile(h, b, l)
+#define MUS_SEEK(h, o, w)  seekpackfile(h, o, w)
+#endif
+
 void sound_close_adpcm()
 {
 
@@ -1385,6 +1599,9 @@ void sound_close_adpcm()
     }
 
     // Close file...
+#ifdef DC
+    mr_close();
+#endif
     if(adpcm_handle >= 0)
     {
         closepackfile(adpcm_handle);
@@ -1495,6 +1712,9 @@ int sound_open_adpcm(char *filename, char *packname, int volume, int loop, u32 m
 
     loop_offset = music_offset;
     music_type = 0;
+#ifdef DC
+    mr_open(adpcm_handle, borhead.datastart + loop_offset);
+#endif
 
     return 1;
 error_exit:
@@ -1561,7 +1781,7 @@ void sound_update_adpcm()
                 }
                 else
                 {
-                    readsamples = readpackfile(adpcm_handle, adpcm_inbuf, MUSIC_BUF_SIZE / 2) * 2;
+                    readsamples = MUS_READ(adpcm_handle, adpcm_inbuf, MUSIC_BUF_SIZE / 2) * 2;
                     if(readsamples <= 0)
                     {
                         // EOF
@@ -1576,9 +1796,9 @@ void sound_update_adpcm()
             else while(samples < MUSIC_BUF_SIZE)
                 {
                     samples_to_read = MUSIC_BUF_SIZE - samples;
-                    if(!loop_state_set && seekpackfile(adpcm_handle, 0, SEEK_CUR) <= (borhead.datastart + loop_offset) && seekpackfile(adpcm_handle, 0, SEEK_CUR) > (borhead.datastart + loop_offset - samples_to_read / 2))
+                    if(!loop_state_set && MUS_SEEK(adpcm_handle, 0, SEEK_CUR) <= (borhead.datastart + loop_offset) && MUS_SEEK(adpcm_handle, 0, SEEK_CUR) > (borhead.datastart + loop_offset - samples_to_read / 2))
                     {
-                        readsamples = readpackfile(adpcm_handle, adpcm_inbuf, borhead.datastart + loop_offset - seekpackfile(adpcm_handle, 0, SEEK_CUR)) * 2;
+                        readsamples = MUS_READ(adpcm_handle, adpcm_inbuf, borhead.datastart + loop_offset - MUS_SEEK(adpcm_handle, 0, SEEK_CUR)) * 2;
                         adpcm_decode(adpcm_inbuf, outptr, readsamples / 2, musicchannel.channels);
                         loop_valprev[0] = adpcm_valprev(0);
                         loop_index[0] = adpcm_index(0);
@@ -1593,7 +1813,7 @@ void sound_update_adpcm()
                     }
                     else
                     {
-                        readsamples = readpackfile(adpcm_handle, adpcm_inbuf, samples_to_read / 2) * 2;
+                        readsamples = MUS_READ(adpcm_handle, adpcm_inbuf, samples_to_read / 2) * 2;
                         if(readsamples < 0)
                         {
                             // Error
@@ -1609,14 +1829,14 @@ void sound_update_adpcm()
                         if(readsamples < samples_to_read)
                         {
                             // At start of data already?
-                            if(seekpackfile(adpcm_handle, 0, SEEK_CUR) == borhead.datastart)
+                            if(MUS_SEEK(adpcm_handle, 0, SEEK_CUR) == borhead.datastart)
                             {
                                 // Must be some error
                                 sound_close_music();
                                 return;
                             }
                             // Seek to beginning of data
-                            if(seekpackfile(adpcm_handle, borhead.datastart + loop_offset, SEEK_SET) != borhead.datastart + loop_offset)
+                            if(MUS_SEEK(adpcm_handle, borhead.datastart + loop_offset, SEEK_SET) != borhead.datastart + loop_offset)
                             {
                                 sound_close_music();
                                 return;
@@ -2009,8 +2229,11 @@ void sound_close_music()
     music_type = -1;
 }
 
+unsigned dc_music_us = 0;      /* medida: tiempo en rellenar la musica por cuadro */
 void sound_update_music()
 {
+    extern int dc_profile;
+    uint64 t0 = dc_profile ? timer_us_gettime64() : 0;
     switch(music_type)
     {
     case 0:
@@ -2019,6 +2242,7 @@ void sound_update_music()
     case 1:
         sound_update_ogg();
     }
+    if(dc_profile) dc_music_us += (unsigned)(timer_us_gettime64() - t0);
 }
 
 int sound_query_music(char *artist, char *title)
