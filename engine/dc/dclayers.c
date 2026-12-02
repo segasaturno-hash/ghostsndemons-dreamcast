@@ -39,6 +39,7 @@ typedef struct dc_layer
     int width, height;
     int cols, rows;
     int half, cell;             /* modo mitad; px de juego que cubre una baldosa (62 o 60) */
+    char name[28];              /* cola del nombre de fichero (depuracion) */
     short *cells;               /* id de baldosa (atlas * 256 + hueco) o -1 si vacia */
     int bank;
     int neon_base;              /* primera de las 8 entradas de neon, o -1 */
@@ -560,6 +561,9 @@ void *dc_layer_load(char *filename, int transparent, int neon, int *width, int *
     }
     if(l)
     {
+        int fl = (int)strlen(filename);
+        strncpy(l->name, filename + (fl > 27 ? fl - 27 : 0), 27);
+        l->name[27] = 0;
         if(width) *width = l->width;
         if(height) *height = l->height;
         printf("[dclayers] %s %dx%d%s -> %d baldosas en total, banco %d (%d colores)\n",
@@ -772,6 +776,11 @@ static int is_below(int z)
 }
 
 static void draw_items(int first, int last, int below, float scale, float sx0, float sy0, float bright);
+static int frame_dbg_ok(void)
+{
+    static int n = 0;
+    return ++n > 600;           /* tras unos segundos: la cola ya es la del juego */
+}
 
 void dc_layers_draw(int below, float scale, float sx0, float sy0, float bright)
 {
@@ -803,6 +812,51 @@ static void draw_items(int first, int last, int below, float scale, float sx0, f
         int mode, a8, c8;
         uint32 col;
         if(below >= 0 && is_below(q->z) != below) continue;
+        {
+            /* depuracion: data/dclayn.txt = N: no se dibujan las N primeras capas de la cola; se lista la cola una vez */
+            static int skipn = -1, listed = 0;
+            if(skipn < 0)
+            {
+                int h = openpackfile("data/dclayn.txt", packfile), n;
+                char b[16];
+                skipn = 0;
+                if(h >= 0)
+                {
+                    n = readpackfile(h, b, sizeof(b) - 1);
+                    closepackfile(h);
+                    b[n > 0 ? n : 0] = 0;
+                    skipn = atoi(b);
+                    listed = -1;
+                }
+            }
+            if(listed < 0 && frame_dbg_ok())
+            {
+                int k;
+                listed = 1;
+                for(k = 0; k < nqueue; k++)
+                    printf("[capa %d] %s alpha %d z %d x %d y %d rep %dx%d %s%s\n", k, queue[k].l->name, queue[k].alpha, queue[k].z,
+                           queue[k].x, queue[k].y, queue[k].xrep, queue[k].yrep, queue[k].l->half ? "MITAD " : "", queue[k].neon ? "neon" : "");
+            }
+            if(qi < skipn) continue;
+        }
+        {
+            /* depuracion: data/dclayskip.txt = mascara de tipos de mezcla (alpha del motor 0..7) que NO se dibujan */
+            static int skipmask = -1;
+            if(skipmask < 0)
+            {
+                int h = openpackfile("data/dclayskip.txt", packfile), n;
+                char b[16];
+                skipmask = 0;
+                if(h >= 0)
+                {
+                    n = readpackfile(h, b, sizeof(b) - 1);
+                    closepackfile(h);
+                    b[n > 0 ? n : 0] = 0;
+                    skipmask = atoi(b);
+                }
+            }
+            if(skipmask && q->alpha >= 0 && q->alpha < 16 && (skipmask & (1 << q->alpha))) continue;
+        }
         mode = blend_mode(q->alpha);
         a8 = (mode == 1) ? 128 : 255;
         c8 = (int)(bright * a8);

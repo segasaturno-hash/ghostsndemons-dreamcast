@@ -28653,6 +28653,25 @@ void update_scroller()
                 printf("[salto] camara en %d, siguiente aparicion %d de %d\n", skip, current_spawn, level->numspawns);
                 skip = -3;
             }
+            {
+                /* depuracion: estado de Arthur cada 2 s (solo con data/dcauto.txt) */
+                static u32 nxt = 0;
+                entity *pe = player[0].ent;
+                if(testpackfile("data/dcauto.txt", packfile) >= 0 && time >= nxt)
+                {
+                    nxt = time + GAME_SPEED * 2;
+                    if(pe)
+                    {
+                        printf("[arthur] t %u pos %.0f %.0f %.1f base %.1f vy %.2f anim %d salud %d falling %d existe %d pared %d\n",
+                               (unsigned)time, pe->position.x, pe->position.z, pe->position.y, pe->base, pe->velocity.y,
+                               pe->animnum, pe->health, pe->falling, pe->exists, checkwall_below(pe->position.x, pe->position.z, 9999999));
+                    }
+                    else
+                    {
+                        printf("[arthur] sin entidad (muerto o sin crear)\n");
+                    }
+                }
+            }
             if(skip == -3 || testpackfile("data/dcauto.txt", packfile) >= 0)   /* volcado de cuadros cada 30 s (no hay pausa ni fin de nivel) */
             {
                 static u32 next = 0;

@@ -1611,8 +1611,10 @@ static void set_blend(pvr_poly_cxt_t *cxt, int mode)
         cxt->blend.src = PVR_BLEND_DESTCOLOR;
         cxt->blend.dst = PVR_BLEND_INVSRCALPHA;
         break;
-    case 4:     /* sumar */
-        cxt->blend.src = PVR_BLEND_ONE;
+    case 4:     /* dodge del motor: dst / (1 - src). Antes se hacia ADITIVO (src + dst), que SUMA el color de la imagen
+                   y subia todos los negros del juego (~14/255). Aproximacion: dst * (1 + src) = src*dst + dst:
+                   un negro (dst = 0) sigue siendo negro. */
+        cxt->blend.src = PVR_BLEND_DESTCOLOR;
         cxt->blend.dst = PVR_BLEND_ONE;
         break;
     case 5:     /* overlay aproximado: src*dst + dst*src (en el destino DESTCOLOR = color de la fuente) */
@@ -1659,6 +1661,18 @@ void dc_spr_draw_list(int list, float scale, float sx0, float sy0, float bright)
         }
         if(c->textured && (!c->t || !c->t->used)) continue;
         if(!legacy && list != PVR_LIST_TR_POLY) continue;     /* los sprites siguen en la lista translucida */
+        {
+            /* depuracion (data/dcprof.txt): quads de sprite que cubren mas de 60000 px de pantalla */
+            extern int dc_profile;
+            static int big_n = 0;
+            float ar = fabsf((c->x[1] - c->x[0]) * (c->y[2] - c->y[0])) * scale * scale;
+            if(dc_profile && ar > 60000.0f && big_n < 40)
+            {
+                big_n++;
+                printf("[quad grande] cmd %d area %.0f modo %d texturizado %d fmt %d col %06X banco %d x %.0f..%.0f y %.0f..%.0f\n", i, ar,
+                       c->mode, c->textured, c->t ? (c->t->fmt & 3) : -1, c->col, c->bank, c->x[0], c->x[1], c->y[0], c->y[2]);
+            }
+        }
         fc.polys++;
         fc.area += (unsigned)(fabsf((c->x[1] - c->x[0]) * (c->y[2] - c->y[0])) * scale * scale);
         if(c->t != cur_t || c->mode != cur_mode || c->textured != cur_tex ||
