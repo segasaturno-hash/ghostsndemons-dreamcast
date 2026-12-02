@@ -11140,7 +11140,13 @@ int load_models()
         if(model_cache[i].loadflag)
         {
             load_cached_model(model_cache[i].name, "models.txt", 0);
+#ifdef DC
+            /* la carga de modelos es solo el primer tercio: despues viene la del nivel (que tarda mas) y la barra
+               no debe parecer completa mientras sigue cargando */
+            update_loading(&loadingbg[0], ++pos, modelLoadCount * 3);
+#else
             update_loading(&loadingbg[0], ++pos, modelLoadCount);
+#endif
         }
     }
     printf("\nLoading models...............\tDone!\n");
