@@ -1223,6 +1223,18 @@ int Script_Compile(Script *pscript)
     }
 
     pscript->pinterpreter->bReset = FALSE;
+#ifdef DC
+    /* compat: el analizador y el contexto del preprocesador solo sirven para compilar: se sueltan y se
+       recorta la reserva del interprete a la parte de ejecucion (de 2 KB a unos cientos de bytes) */
+    if(result && pscript->interpreterowner && !pscript->pinterpreter->compat_small)
+    {
+        Interpreter *ip = pscript->pinterpreter, *ip2;
+        Parser_Clear(&(ip->theParser));
+        ip->compat_small = 1;
+        ip2 = (Interpreter *)realloc(ip, INTERPRETER_RT_SIZE);
+        if(ip2) pscript->pinterpreter = ip2;
+    }
+#endif
     execute_init_method(pscript, 0, 1);
     return result;
 }
@@ -1239,7 +1251,58 @@ int Script_IsInitialized(Script *pscript)
 }
 
 //execute the script
+#ifdef DC
+/* medida: tiempo de scripts por cuadro (solo el nivel exterior, los anidados ya van dentro) */
+unsigned dc_script_us = 0, dc_script_n = 0, dc_script_max_us = 0;
+const char *dc_script_max_name = NULL;      /* el script mas lento del cuadro (nombre del modelo/fichero) */
+static int dc_script_depth = 0;
+static int Script_Execute_real(Script *pscript);
+extern int dc_profile;
 int Script_Execute(Script *pscript)
+{
+    int r;
+    uint64 t0 = 0;
+    if(!dc_profile) return Script_Execute_real(pscript);
+    if(!dc_script_depth++) t0 = timer_us_gettime64();
+    r = Script_Execute_real(pscript);
+    if(!--dc_script_depth)
+    {
+        unsigned us = (unsigned)(timer_us_gettime64() - t0);
+        dc_script_us += us;
+        dc_script_n++;
+        {
+            /* acumulado por script (nombre = comentario: fichero), para el volcado */
+            extern struct dc_sacc { char name[40]; unsigned long long us; unsigned n; } dc_sacc[48];
+            extern int dc_sacc_n;
+            const char *nm = pscript->comment ? pscript->comment : "?";
+            int q;
+            for(q = 0; q < dc_sacc_n; q++) if(!strncmp(dc_sacc[q].name, nm, 39)) break;
+            if(q == dc_sacc_n && dc_sacc_n < 48)
+            {
+                strncpy(dc_sacc[q].name, nm, 39);
+                dc_sacc[q].name[39] = 0;
+                dc_sacc[q].us = 0;
+                dc_sacc[q].n = 0;
+                dc_sacc_n++;
+            }
+            if(q < dc_sacc_n) { dc_sacc[q].us += us; dc_sacc[q].n++; }
+        }
+        if(us > dc_script_max_us)
+        {
+            dc_script_max_us = us;
+            static char buf[48];
+            const char *n = pscript->comment ? pscript->comment : "?";
+            strncpy(buf, n, sizeof(buf) - 1);
+            buf[sizeof(buf) - 1] = 0;
+            dc_script_max_name = buf;
+        }
+    }
+    return r;
+}
+static int Script_Execute_real(Script *pscript)
+#else
+int Script_Execute(Script *pscript)
+#endif
 {
     int result, nested;
     extern int no_cmd_compatible;
@@ -9731,6 +9794,15 @@ HRESULT openbor_damageentity(ScriptVariant **varlist , ScriptVariant **pretvar, 
     ent = (entity *)(varlist[0])->ptrVal; //retrieve the entity
     if(!ent)
     {
+#ifdef DC
+        /* compat 2397: cleare.txt (al caer el jefe) llama a damageentity() cada pocos cuadros con un objetivo
+           vacio durante 15 s. En la 2397 no decia nada; aqui cada printf va a la consola serie (lenta). */
+        static int compat_de_msgs = 0;
+        if(compat_de_msgs++ >= 5)
+        {
+            goto de_error;
+        }
+#endif
         printf("Invalid entity parameter.\n");
         goto de_error;
     }
@@ -10448,6 +10520,20 @@ HRESULT openbor_projectile(ScriptVariant **varlist , ScriptVariant **pretvar, in
     int map = 0;
 
     int relative;
+
+#ifdef DC
+    {
+        extern int dc_profile;
+        extern Varlist global_var_list;
+        extern ScriptVariant *Varlist_GetByName(Varlist *varlist, char *theName);
+        if(dc_profile && self)
+        {
+            ScriptVariant *nv = Varlist_GetByName(&global_var_list, "nrshot");
+            printf("[lanza] nrshot %d mp %d anim %d frame %d\n", nv && nv->vt == VT_INTEGER ? (int)nv->lVal : -1,
+                   self->mp, self->animnum, self->animpos);
+        }
+    }
+#endif
 
     if(paramCount >= 1 && varlist[0]->vt == VT_INTEGER && varlist[0]->lVal)
     {
@@ -14440,6 +14526,13 @@ HRESULT openbor_updateframe(ScriptVariant **varlist , ScriptVariant **pretvar, i
         goto updateframe_error;
     }
 
+#ifdef DC
+    {
+        extern int dc_trz;
+        if(dc_trz && e->modeldata.name[0] == 'f' && !strcmp(e->modeldata.name, "fortress"))
+            printf("[jefe] updateframe(%d) anim %d frame %d x %.0f\n", (int)f, e->animnum, e->animpos, e->position.x);
+    }
+#endif
     update_frame(e, (int)f);
 
     return S_OK;
@@ -14456,6 +14549,14 @@ HRESULT openbor_performattack(ScriptVariant **varlist , ScriptVariant **pretvar,
     entity *e;
 
     *pretvar = NULL;
+#ifdef DC
+    {
+        extern int dc_trz;
+        entity *e0 = (paramCount >= 1 && varlist[0]->vt == VT_PTR) ? (entity *)varlist[0]->ptrVal : NULL;
+        if(dc_trz && e0 && e0->modeldata.name[0] == 'f' && !strcmp(e0->modeldata.name, "fortress"))
+            printf("[jefe] performattack ENTRADA: %d parametros, anim actual %d frame %d\n", paramCount, e0->animnum, e0->animpos);
+    }
+#endif
     if(paramCount < 1)
     {
         goto performattack_error;
@@ -14496,6 +14597,13 @@ HRESULT openbor_performattack(ScriptVariant **varlist , ScriptVariant **pretvar,
     {
         goto performattack_error;
     }
+#ifdef DC
+    {
+        extern int dc_trz;
+        if(dc_trz && e->modeldata.name[0] == 'f' && !strcmp(e->modeldata.name, "fortress"))
+            printf("[jefe] performattack: anim %d (actual %d frame %d) x %.0f\n", (int)anim, e->animnum, e->animpos, e->position.x);
+    }
+#endif
     if(paramCount > 2 && FAILED(ScriptVariant_IntegerValue(varlist[2], &resetable)))
     {
         goto performattack_error;

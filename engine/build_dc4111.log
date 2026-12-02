@@ -1,0 +1,15 @@
+Compiling DC Port: dc/dcsprites.c...
+
+Linking DC Port: OpenBOR.elf...
+openborscript.c:11582:21: warning: type of ‘light’ does not match original declaration [-Wlto-type-mismatch]
+11582 |     extern s_axis_i light;
+      |                     ^
+openbor.c:248:13: note: type ‘struct s_axis_i_2d’ should match type ‘struct s_axis_i’
+  248 | s_axis_i_2d light = {   .x = 128,
+      |             ^
+openbor.c:248:13: note: ‘light’ was previously declared here
+openbor.c:248:13: note: code may be misoptimized unless ‘-fno-strict-aliasing’ is used
+Creating DC Port: OpenBOR.bin...
+
+Completed DC Port!
+OpenBOR.bin is now ready!

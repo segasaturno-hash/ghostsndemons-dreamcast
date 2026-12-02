@@ -390,8 +390,12 @@ static int video_copy_screen_real(s_screen *src)
         dc_layers_update_palette();
         dc_spr_apply_palettes();        /* bancos de los sprites nativos de este cuadro */
         pvr_scene_begin();
+        /* listas en el orden que pide el TA: OP, TR, PT (el PVR las pinta OP, PT, TR) */
+        pvr_list_begin(PVR_LIST_OP_POLY);
+        dc_spr_draw_list(PVR_LIST_OP_POLY, dst_scale, dst_x0, dst_y0, br);
+        pvr_list_finish();
         pvr_list_begin(PVR_LIST_TR_POLY);
-        dc_spr_draw_all(dst_scale, dst_x0, dst_y0, br);
+        dc_spr_draw_list(PVR_LIST_TR_POLY, dst_scale, dst_x0, dst_y0, br);
         if(dirty) screen_quad(&hdr_key, bright_col());
         if(startup_done) stat_quad();
         pvr_list_finish();

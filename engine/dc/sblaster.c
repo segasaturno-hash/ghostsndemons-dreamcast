@@ -9,16 +9,21 @@
 #include "kos.h"
 #include "soundmix.h"
 
-static unsigned short buffer[8192];
+static unsigned short buffer[8192] __attribute__((aligned(32)));
 static snd_stream_hnd_t handle = -1;
+volatile unsigned dc_snd_us = 0;        /* medida: tiempo del hilo de sonido (mezcla + streams) en el cuadro */
 
 int SB_thread(void *arg)
 {
 	/* antes: snd_stream_poll + thd_pass en bucle = espera activa que se comia media CPU.
 	   El bufer del stream da para ~46 ms: basta con mirarlo cada 10 ms y dormir mientras */
+	extern void compat_aica_poll(void);
 	while(1)
 	{
+		uint64 t0 = timer_us_gettime64();
 		snd_stream_poll(handle);
+		compat_aica_poll();         /* streams ADPCM de los efectos largos */
+		dc_snd_us += (unsigned)(timer_us_gettime64() - t0);
 		thd_sleep(10);
 	}
 	return 0;

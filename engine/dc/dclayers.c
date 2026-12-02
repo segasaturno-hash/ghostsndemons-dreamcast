@@ -20,8 +20,13 @@ int compat_mem_now(void)
 
 #define CELL        62          /* pixeles utiles por baldosa */
 #define TILE        64          /* baldosa con 1 px de borde a cada lado */
+/* modo MITAD: el pixel-art del juego esta duplicado 2x2 (comprobado en todos los fondos grandes de los 7 niveles).
+   Si la imagen es 2x2 exacta se guarda a la mitad: baldosa de 32x32 texeles (30 utiles = 60 px de juego), 4 veces menos
+   VRAM, y se dibuja con filtro NEAREST (cada texel = 2x2 px de juego, igual que el original). Si no es exacta se
+   vuelve al modo completo. Una atlas es de un solo modo. */
+#define CELL_H      30
+#define TILE_H      32
 #define ATLAS       512
-#define ATLAS_TILES 64          /* (512/64)^2 */
 #define MAX_ATLAS   24
 #define VRAM_RESERVE (384 * 1024)   /* margen en VRAM (la cache de sprites ya tiene su bloque fijo de 1 MB) */
 #define HASH_SIZE   4096
@@ -33,7 +38,9 @@ typedef struct dc_layer
     int magic;
     int width, height;
     int cols, rows;
-    short *cells;               /* id de baldosa o -1 si vacia */
+    int half, cell;             /* modo mitad; px de juego que cubre una baldosa (62 o 60) */
+    char name[28];              /* cola del nombre de fichero (depuracion) */
+    short *cells;               /* id de baldosa (atlas * 256 + hueco) o -1 si vacia */
     int bank;
     int neon_base;              /* primera de las 8 entradas de neon, o -1 */
     unsigned short neon_orig[8];
@@ -52,6 +59,9 @@ static int nlayers = 0;
 
 static pvr_ptr_t atlas[MAX_ATLAS];
 static int natlas = 0;          /* atlas reservados (se conservan entre niveles) */
+static signed char atlas_kind[MAX_ATLAS];   /* -1 libre en este nivel, 0 completa, 1 mitad */
+static short atlas_fill[MAX_ATLAS];         /* huecos usados */
+static int cur_atlas[2] = { -1, -1 };       /* atlas que se esta llenando, por modo */
 static int ntiles = 0;          /* baldosas usadas en el nivel actual */
 static int full_warned = 0;
 
@@ -71,7 +81,8 @@ static unsigned char tilebuf[TILE * TILE] __attribute__((aligned(32)));
 static unsigned char twbuf[TILE * TILE] __attribute__((aligned(32)));
 
 /* cabeceras compiladas: [atlas][banco][modo] */
-#define NMODES 4
+#define NMODES 10       /* 0..3 ruta antigua, 4..7 translucida con z, 8 opaca (OP), 9 recorte (PT) */
+static unsigned char tile_op[MAX_ATLAS * 256];     /* baldosa sin ningun texel transparente: va a la lista OP */
 static pvr_poly_hdr_t hdrs[MAX_ATLAS][BANKS][NMODES];
 static unsigned char hdr_ok[MAX_ATLAS][BANKS][NMODES];
 
@@ -87,6 +98,7 @@ static void init_once(void)
         for(j = 0; j < 6; j++) if(i & (1 << j)) v |= 1 << (2 * j);
         tw[i] = v;
     }
+    memset(atlas_kind, 0xFF, sizeof(atlas_kind));
     memset(hval, 0xFF, sizeof(hval));
     pvr_set_pal_format(PVR_PAL_ARGB1555);
     printf("[dclayers] VRAM libre al empezar: %d KB\n", (int)(pvr_mem_available() / 1024));
@@ -120,6 +132,9 @@ void dc_layers_reset(void)
     layers = NULL;
     nlayers = 0;
     ntiles = 0;
+    memset(atlas_kind, 0xFF, sizeof(atlas_kind));   /* las atlas ya reservadas se reutilizan en el modo que toque */
+    memset(atlas_fill, 0, sizeof(atlas_fill));
+    cur_atlas[0] = cur_atlas[1] = -1;
     dc_spr_flush_cache();          /* VRAM libre para las capas del nivel siguiente */
     full_warned = 0;
     memset(hval, 0xFF, sizeof(hval));
@@ -173,41 +188,60 @@ static int bank_color(int bank, unsigned short c)
 
 /* ------------------------------------------------------------------ baldosas */
 
-static int store_tile(int bank)
+/* atlas nueva (o una ya reservada sin asignar en este nivel) para el modo half; -1 si no cabe */
+static int new_atlas(int half)
 {
-    unsigned int h1 = 2166136261u, h2 = (unsigned int)bank * 7919u + 1;
+    int a;
+    for(a = 0; a < natlas; a++) if(atlas_kind[a] < 0) break;
+    if(a >= natlas)
+    {
+        if(natlas >= MAX_ATLAS) return -1;
+        if(pvr_mem_available() < (size_t)(ATLAS * ATLAS + VRAM_RESERVE)) return -1;
+        atlas[natlas] = pvr_mem_malloc(ATLAS * ATLAS);
+        if(!atlas[natlas]) return -1;
+        natlas++;
+        a = natlas - 1;
+    }
+    atlas_kind[a] = (signed char)half;
+    atlas_fill[a] = 0;
+    memset(hdr_ok[a], 0, sizeof(hdr_ok[a]));
+    cur_atlas[half] = a;
+    return a;
+}
+
+static int store_tile(int bank, int half, int opaque)
+{
+    unsigned int h1 = 2166136261u, h2 = (unsigned int)bank * 7919u + 1 + (unsigned int)half * 104729u;
     int i, slot, id, blk, a;
-    for(i = 0; i < TILE * TILE; i++)
+    int T = half ? TILE_H : TILE, n = T * T, per = half ? 256 : 64;
+    for(i = 0; i < n; i++)
     {
         h1 = (h1 ^ tilebuf[i]) * 16777619u;
         h2 = h2 * 31u + tilebuf[i] + (h2 >> 27);
     }
-    h1 ^= (unsigned int)bank;
+    h1 ^= (unsigned int)bank + (unsigned int)half * 977u;
     slot = h1 & (HASH_SIZE - 1);
     while(hval[slot] >= 0)
     {
         if(hkey1[slot] == h1 && hkey2[slot] == h2) return hval[slot];
         slot = (slot + 1) & (HASH_SIZE - 1);
     }
-    id = ntiles;
-    a = id / ATLAS_TILES;
-    if(a >= MAX_ATLAS) goto full;
-    if(a >= natlas)
+    a = cur_atlas[half];
+    if(a < 0 || atlas_fill[a] >= per)
     {
-        if(pvr_mem_available() < (size_t)(ATLAS * ATLAS + VRAM_RESERVE)) goto full;
-        atlas[natlas] = pvr_mem_malloc(ATLAS * ATLAS);
-        if(!atlas[natlas]) goto full;
-        memset(hdr_ok[natlas], 0, sizeof(hdr_ok[natlas]));
-        natlas++;
+        a = new_atlas(half);
+        if(a < 0) goto full;
     }
     /* entrelazado PAL8: byte = tw(y) | tw(x) << 1 */
-    for(i = 0; i < TILE * TILE; i++)
+    for(i = 0; i < n; i++)
     {
-        int y = i >> 6, x = i & 63;
+        int y = i / T, x = i % T;
         twbuf[tw[y] | (tw[x] << 1)] = tilebuf[i];
     }
-    blk = id % ATLAS_TILES;
-    pvr_txr_load(twbuf, (unsigned char *)atlas[a] + blk * TILE * TILE, TILE * TILE);
+    blk = atlas_fill[a]++;
+    id = a * 256 + blk;
+    tile_op[id] = (unsigned char)opaque;
+    pvr_txr_load(twbuf, (unsigned char *)atlas[a] + blk * n, n);
     ntiles++;
     hkey1[slot] = h1;
     hkey2[slot] = h2;
@@ -235,6 +269,8 @@ typedef struct
     png_infop info;
     int fh;
     unsigned char *bmp;         /* alternativa: imagen completa (GIF, PNG entrelazado) */
+    int inexact;                /* modo mitad: se ha visto un pixel que rompe el 2x2 */
+    unsigned char *t1, *t2;     /* filas de origen en modo mitad */
 } rowsrc;
 
 static void png_rd(png_structp p, png_bytep out, png_size_t n)
@@ -246,6 +282,25 @@ static void next_row(rowsrc *s, int y, unsigned char *dst)
 {
     if(s->bmp) memcpy(dst, s->bmp + y * s->w, s->w);
     else png_read_row(s->png, dst, NULL);
+}
+
+/* fila y de trabajo (en modo mitad: cada fila es 2 filas de origen submuestreadas, comprobando el 2x2) */
+static void work_row(rowsrc *s, int half, int y, unsigned char *dst, int W)
+{
+    int k;
+    if(!half)
+    {
+        next_row(s, y, dst);
+        return;
+    }
+    next_row(s, 2 * y, s->t1);
+    next_row(s, 2 * y + 1, s->t2);
+    if(memcmp(s->t1, s->t2, s->w)) s->inexact = 1;
+    for(k = 0; k < W; k++)
+    {
+        dst[k] = s->t1[2 * k];
+        if(s->t1[2 * k + 1] != s->t1[2 * k]) s->inexact = 1;
+    }
 }
 
 static int open_png(rowsrc *s, char *filename)
@@ -326,37 +381,51 @@ static void pal_from_engine(rowsrc *s, unsigned char *p)
 }
 
 /* convierte una imagen de filas a baldosas */
-static dc_layer *build(rowsrc *s, int neon)
+static dc_layer *build(rowsrc *s, int neon, int half)
 {
     dc_layer *l;
     unsigned char *rows[TILE];
     short remap[256];
     int i, x, y, cx, cy, ok = 1;
-    int w = s->w, h = s->h;
+    int bank_snap[BANKS];
+    int T = half ? TILE_H : TILE, C = half ? CELL_H : CELL;
+    int w = half ? s->w / 2 : s->w, h = half ? s->h / 2 : s->h;     /* tamano de trabajo */
 
     l = calloc(1, sizeof(*l));
     if(!l) return NULL;
     l->magic = DC_LAYER_MAGIC;
-    l->width = w;
-    l->height = h;
-    l->cols = (w + CELL - 1) / CELL;
-    l->rows = (h + CELL - 1) / CELL;
+    l->width = s->w;
+    l->height = s->h;
+    l->half = half;
+    l->cell = half ? CELL_H * 2 : CELL;
+    l->cols = (w + C - 1) / C;
+    l->rows = (h + C - 1) / C;
     l->cells = malloc(sizeof(short) * l->cols * l->rows);
     l->neon_base = -1;
+    s->inexact = 0;
+    s->t1 = s->t2 = NULL;
+    if(half)
+    {
+        s->t1 = malloc(s->w);
+        s->t2 = malloc(s->w);
+        if(!s->t1 || !s->t2) ok = 0;
+    }
     memset(rows, 0, sizeof(rows));
-    for(i = 0; i < TILE; i++)
+    for(i = 0; i < T; i++)
     {
         rows[i] = malloc(w + 2);    /* +1 a cada lado para el borde */
         if(!rows[i]) ok = 0;
     }
     if(!l->cells || !ok)
     {
-        for(i = 0; i < TILE; i++) free(rows[i]);
+        for(i = 0; i < T; i++) free(rows[i]);
+        free(s->t1); free(s->t2); s->t1 = s->t2 = NULL;
         free(l->cells);
         free(l);
         return NULL;
     }
 
+    memcpy(bank_snap, bankused, sizeof(bank_snap));
     l->bank = pick_bank();
     for(i = 0; i < 256; i++) remap[i] = -1;
     if(s->transparent) remap[0] = 0;
@@ -374,16 +443,16 @@ static dc_layer *build(rowsrc *s, int neon)
         bankused[l->bank] += 8;
     }
 
-    /* fila r de la ventana = fila de imagen cy*CELL-1+r. Primero se leen 63 filas (0..62) */
+    /* fila r de la ventana = fila de imagen cy*C-1+r. Primero se leen T-1 filas (0..T-2) */
     for(cy = 0; cy < l->rows; cy++)
     {
-        int y0 = cy * CELL - 1;
+        int y0 = cy * C - 1;
         if(cy == 0)
         {
-            for(i = 1; i < TILE; i++)
+            for(i = 1; i < T; i++)
             {
                 y = y0 + i;
-                if(y < h) next_row(s, y, rows[i] + 1);
+                if(y < h) work_row(s, half, y, rows[i] + 1, w);
                 else if(s->transparent) memset(rows[i] + 1, 0, w);
                 else memcpy(rows[i] + 1, rows[i - 1] + 1, w);
             }
@@ -394,21 +463,30 @@ static dc_layer *build(rowsrc *s, int neon)
         {
             /* las dos ultimas filas del bloque anterior pasan a ser las dos primeras */
             unsigned char *t0 = rows[0], *t1 = rows[1];
-            rows[0] = rows[TILE - 2];
-            rows[1] = rows[TILE - 1];
-            rows[TILE - 2] = t0;
-            rows[TILE - 1] = t1;
-            /* rows[2..63] se rellenan con las filas nuevas */
-            for(i = 2; i < TILE; i++)
+            rows[0] = rows[T - 2];
+            rows[1] = rows[T - 1];
+            rows[T - 2] = t0;
+            rows[T - 1] = t1;
+            /* rows[2..T-1] se rellenan con las filas nuevas */
+            for(i = 2; i < T; i++)
             {
                 y = y0 + i;
-                if(y < h) next_row(s, y, rows[i] + 1);
+                if(y < h) work_row(s, half, y, rows[i] + 1, w);
                 else if(s->transparent) memset(rows[i] + 1, 0, w);
                 else memcpy(rows[i] + 1, rows[i - 1] + 1, w);
             }
         }
+        if(s->inexact)          /* no es 2x2 exacta: se descarta antes de gastar paleta (el llamador reintenta en completo) */
+        {
+            for(i = 0; i < T; i++) free(rows[i]);
+            free(s->t1); free(s->t2); s->t1 = s->t2 = NULL;
+            free(l->cells);
+            free(l);
+            memcpy(bankused, bank_snap, sizeof(bank_snap));
+            return NULL;
+        }
         /* bordes izquierdo/derecho y paso a indices del banco */
-        for(i = 0; i < TILE; i++)
+        for(i = 0; i < T; i++)
         {
             unsigned char *r = rows[i] + 1;
             if(s->transparent) { r[-1] = 0; r[w] = 0; }
@@ -416,12 +494,12 @@ static dc_layer *build(rowsrc *s, int neon)
         }
         for(cx = 0; cx < l->cols; cx++)
         {
-            int x0 = cx * CELL - 1, empty = 1;
-            for(y = 0; y < TILE; y++)
+            int x0 = cx * C - 1, empty = 1, hasz = 0;
+            for(y = 0; y < T; y++)
             {
                 unsigned char *r = rows[y] + 1;
-                unsigned char *d = tilebuf + y * TILE;
-                for(x = 0; x < TILE; x++)
+                unsigned char *d = tilebuf + y * T;
+                for(x = 0; x < T; x++)
                 {
                     int sx = x0 + x, idx;
                     if(sx > w) sx = w;          /* columna w = borde ya rellenado */
@@ -432,12 +510,14 @@ static dc_layer *build(rowsrc *s, int neon)
                     }
                     d[x] = (unsigned char)remap[idx];
                     if(d[x]) empty = 0;
+                    else hasz = 1;
                 }
             }
-            l->cells[cy * l->cols + cx] = empty ? -1 : store_tile(l->bank);
+            l->cells[cy * l->cols + cx] = empty ? -1 : store_tile(l->bank, half, !hasz);
         }
     }
-    for(i = 0; i < TILE; i++) free(rows[i]);
+    for(i = 0; i < T; i++) free(rows[i]);
+    free(s->t1); free(s->t2); s->t1 = s->t2 = NULL;
 
     l->next = layers;
     layers = l;
@@ -449,33 +529,45 @@ void *dc_layer_load(char *filename, int transparent, int neon, int *width, int *
 {
     rowsrc s;
     dc_layer *l = NULL;
-    s_bitmap *bmp = NULL;
+    int pass;
 
     if(screenformat != PIXEL_32 || pixelformat != PIXEL_x8) return NULL;
     init_once();
-    memset(&s, 0, sizeof(s));
-    s.fh = -1;
-    s.transparent = transparent;
-    if(!open_png(&s, filename))
+    /* pasada 0: modo mitad si el tamano es par (se comprueba el 2x2 mientras se lee); pasada 1: completo */
+    for(pass = 0; pass < 2 && !l; pass++)
     {
-        /* GIF/PCX o PNG entrelazado: imagen completa con el cargador del motor */
-        bmp = loadbitmap(filename, packfile, PIXEL_x8);
-        if(!bmp) return NULL;
-        s.w = bmp->width;
-        s.h = bmp->height;
-        s.bmp = (unsigned char *)bmp->data;
-        pal_from_engine(&s, (unsigned char *)bmp->palette);
-        s.rgb[0][0] = s.rgb[0][1] = s.rgb[0][2] = 0;
+        s_bitmap *bmp = NULL;
+        int half;
+        memset(&s, 0, sizeof(s));
+        s.fh = -1;
+        s.transparent = transparent;
+        if(!open_png(&s, filename))
+        {
+            /* GIF/PCX o PNG entrelazado: imagen completa con el cargador del motor */
+            bmp = loadbitmap(filename, packfile, PIXEL_x8);
+            if(!bmp) return NULL;
+            s.w = bmp->width;
+            s.h = bmp->height;
+            s.bmp = (unsigned char *)bmp->data;
+            pal_from_engine(&s, (unsigned char *)bmp->palette);
+            s.rgb[0][0] = s.rgb[0][1] = s.rgb[0][2] = 0;
+        }
+        half = pass == 0 && !(s.w & 1) && !(s.h & 1) && s.w >= 4 && s.h >= 4;
+        if(pass == 1 || !half) pass = 1;            /* sin intento en mitad: esta ya es la pasada completa */
+        l = build(&s, neon, half);
+        close_src(&s);
+        if(bmp) freebitmap(bmp);
+        if(!l && !(half && s.inexact)) break;       /* fallo real (memoria): no se reintenta */
     }
-    l = build(&s, neon);
-    close_src(&s);
-    if(bmp) freebitmap(bmp);
     if(l)
     {
+        int fl = (int)strlen(filename);
+        strncpy(l->name, filename + (fl > 27 ? fl - 27 : 0), 27);
+        l->name[27] = 0;
         if(width) *width = l->width;
         if(height) *height = l->height;
-        printf("[dclayers] %s %dx%d -> %d baldosas en total, banco %d (%d colores)\n",
-               filename, l->width, l->height, ntiles, l->bank, bankused[l->bank]);
+        printf("[dclayers] %s %dx%d%s -> %d baldosas en total, banco %d (%d colores)\n",
+               filename, l->width, l->height, l->half ? " MITAD" : "", ntiles, l->bank, bankused[l->bank]);
     }
     return l;
 }
@@ -494,7 +586,7 @@ void *dc_layer_from_screen(void *screen, int transparent)
     s.bmp = (unsigned char *)sc->data;
     pal_from_engine(&s, (unsigned char *)sc->palette);
     s.rgb[0][0] = s.rgb[0][1] = s.rgb[0][2] = 0;
-    return build(&s, 0);
+    return build(&s, 0, 0);
 }
 
 /* ------------------------------------------------------------------ cola */
@@ -593,18 +685,52 @@ static int blend_mode(int alpha)
     }
 }
 
-static pvr_poly_hdr_t *get_hdr(int a, int bank, int mode)
+/* Pasada de dibujo (dcsprites.c, listas del PVR): pass_list < 0 = ruta antigua (todo en la lista translucida con
+   profundidad "siempre"). Si no: PVR_LIST_OP_POLY (baldosas opacas: sin mezcla, con z), PVR_LIST_PT_POLY (con huecos
+   binarios: recorte por alfa) o PVR_LIST_TR_POLY (modos de mezcla, con z y sin escribir). pass_z = profundidad de
+   esta capa en el orden de pintado (mas alto = mas cerca). */
+static int pass_list = -1;
+static float pass_z = 1.0f;
+void dc_layers_set_pass(int list, float z)
+{
+    pass_list = list;
+    pass_z = z;
+}
+
+/* hi: 0..3 modos de la ruta antigua; 4..7 translucida con profundidad (modo = hi - 4); 8 opaca (OP); 9 recorte (PT) */
+static pvr_poly_hdr_t *get_hdr(int a, int bank, int hi)
 {
     pvr_poly_cxt_t cxt;
-    if(!hdr_ok[a][bank][mode])
+    int mode = hi >= 4 && hi <= 7 ? hi - 4 : (hi < 4 ? hi : 0);
+    int list = hi == 8 ? PVR_LIST_OP_POLY : (hi == 9 ? PVR_LIST_PT_POLY : PVR_LIST_TR_POLY);
+    if(!hdr_ok[a][bank][hi])
     {
-        pvr_poly_cxt_txr(&cxt, PVR_LIST_TR_POLY, PVR_TXRFMT_PAL8BPP | PVR_TXRFMT_8BPP_PAL(bank),
-                         ATLAS, ATLAS, atlas[a], PVR_FILTER_BILINEAR);
-        cxt.depth.comparison = PVR_DEPTHCMP_ALWAYS;
-        cxt.depth.write = PVR_DEPTHWRITE_DISABLE;
+        pvr_poly_cxt_txr(&cxt, list, PVR_TXRFMT_PAL8BPP | PVR_TXRFMT_8BPP_PAL(bank),
+                         ATLAS, ATLAS, atlas[a], atlas_kind[a] == 1 ? PVR_FILTER_NONE : PVR_FILTER_BILINEAR);
+        if(hi < 4)
+        {
+            cxt.depth.comparison = PVR_DEPTHCMP_ALWAYS;
+            cxt.depth.write = PVR_DEPTHWRITE_DISABLE;
+        }
+        else if(hi >= 8)
+        {
+            cxt.depth.comparison = PVR_DEPTHCMP_GREATER;
+            cxt.depth.write = PVR_DEPTHWRITE_ENABLE;
+        }
+        else
+        {
+            cxt.depth.comparison = PVR_DEPTHCMP_GREATER;
+            cxt.depth.write = PVR_DEPTHWRITE_DISABLE;
+        }
         cxt.txr.env = PVR_TXRENV_MODULATEALPHA;
         cxt.txr.uv_clamp = PVR_UVCLAMP_UV;
         cxt.gen.culling = PVR_CULLING_NONE;
+        if(hi >= 8)
+        {
+            pvr_poly_compile(&hdrs[a][bank][hi], &cxt);
+            hdr_ok[a][bank][hi] = 1;
+            return &hdrs[a][bank][hi];
+        }
         cxt.blend.src_enable = PVR_BLEND_DISABLE;
         cxt.blend.dst_enable = PVR_BLEND_DISABLE;
         switch(mode)
@@ -623,16 +749,19 @@ static pvr_poly_hdr_t *get_hdr(int a, int bank, int mode)
             cxt.blend.dst = PVR_BLEND_INVSRCALPHA;
             break;
         }
-        pvr_poly_compile(&hdrs[a][bank][mode], &cxt);
-        hdr_ok[a][bank][mode] = 1;
+        pvr_poly_compile(&hdrs[a][bank][hi], &cxt);
+        hdr_ok[a][bank][hi] = 1;
     }
-    return &hdrs[a][bank][mode];
+    return &hdrs[a][bank][hi];
 }
 
+unsigned dc_layer_area = 0, dc_layer_quads = 0;    /* medida: pixeles y quads de capas por cuadro */
 static void quad(float x0, float y0, float x1, float y1, float u0, float v0, float u1, float v1, uint32 col)
 {
     pvr_vertex_t v;
-    v.argb = col; v.oargb = 0; v.z = 1.0f;
+    dc_layer_quads++;
+    dc_layer_area += (unsigned)fabsf((x1 - x0) * (y1 - y0));
+    v.argb = col; v.oargb = 0; v.z = pass_z;
     v.flags = PVR_CMD_VERTEX;
     v.x = x0; v.y = y0; v.u = u0; v.v = v0; pvr_prim(&v, sizeof(v));
     v.x = x1; v.y = y0; v.u = u1; v.v = v0; pvr_prim(&v, sizeof(v));
@@ -647,6 +776,11 @@ static int is_below(int z)
 }
 
 static void draw_items(int first, int last, int below, float scale, float sx0, float sy0, float bright);
+static int frame_dbg_ok(void)
+{
+    static int n = 0;
+    return ++n > 600;           /* tras unos segundos: la cola ya es la del juego */
+}
 
 void dc_layers_draw(int below, float scale, float sx0, float sy0, float bright)
 {
@@ -678,6 +812,51 @@ static void draw_items(int first, int last, int below, float scale, float sx0, f
         int mode, a8, c8;
         uint32 col;
         if(below >= 0 && is_below(q->z) != below) continue;
+        {
+            /* depuracion: data/dclayn.txt = N: no se dibujan las N primeras capas de la cola; se lista la cola una vez */
+            static int skipn = -1, listed = 0;
+            if(skipn < 0)
+            {
+                int h = openpackfile("data/dclayn.txt", packfile), n;
+                char b[16];
+                skipn = 0;
+                if(h >= 0)
+                {
+                    n = readpackfile(h, b, sizeof(b) - 1);
+                    closepackfile(h);
+                    b[n > 0 ? n : 0] = 0;
+                    skipn = atoi(b);
+                    listed = -1;
+                }
+            }
+            if(listed < 0 && frame_dbg_ok())
+            {
+                int k;
+                listed = 1;
+                for(k = 0; k < nqueue; k++)
+                    printf("[capa %d] %s alpha %d z %d x %d y %d rep %dx%d %s%s\n", k, queue[k].l->name, queue[k].alpha, queue[k].z,
+                           queue[k].x, queue[k].y, queue[k].xrep, queue[k].yrep, queue[k].l->half ? "MITAD " : "", queue[k].neon ? "neon" : "");
+            }
+            if(qi < skipn) continue;
+        }
+        {
+            /* depuracion: data/dclayskip.txt = mascara de tipos de mezcla (alpha del motor 0..7) que NO se dibujan */
+            static int skipmask = -1;
+            if(skipmask < 0)
+            {
+                int h = openpackfile("data/dclayskip.txt", packfile), n;
+                char b[16];
+                skipmask = 0;
+                if(h >= 0)
+                {
+                    n = readpackfile(h, b, sizeof(b) - 1);
+                    closepackfile(h);
+                    b[n > 0 ? n : 0] = 0;
+                    skipmask = atoi(b);
+                }
+            }
+            if(skipmask && q->alpha >= 0 && q->alpha < 16 && (skipmask & (1 << q->alpha))) continue;
+        }
         mode = blend_mode(q->alpha);
         a8 = (mode == 1) ? 128 : 255;
         c8 = (int)(bright * a8);
@@ -688,39 +867,47 @@ static void draw_items(int first, int last, int below, float scale, float sx0, f
             int oy = q->y + j * q->yspan;
             int cy_a, cy_b;
             if(oy >= q->cy1 || oy + l->height <= q->cy0) continue;
-            cy_a = (q->cy0 - oy) / CELL; if(cy_a < 0) cy_a = 0;
-            cy_b = (q->cy1 - 1 - oy) / CELL; if(cy_b >= l->rows) cy_b = l->rows - 1;
+            cy_a = (q->cy0 - oy) / l->cell; if(cy_a < 0) cy_a = 0;
+            cy_b = (q->cy1 - 1 - oy) / l->cell; if(cy_b >= l->rows) cy_b = l->rows - 1;
             for(i = 0; i < q->xrep; i++)
             {
                 int ox = q->x + i * q->xspan;
                 int cx_a, cx_b;
                 if(ox >= q->cx1 || ox + l->width <= q->cx0) continue;
-                cx_a = (q->cx0 - ox) / CELL; if(cx_a < 0) cx_a = 0;
-                cx_b = (q->cx1 - 1 - ox) / CELL; if(cx_b >= l->cols) cx_b = l->cols - 1;
+                cx_a = (q->cx0 - ox) / l->cell; if(cx_a < 0) cx_a = 0;
+                cx_b = (q->cx1 - 1 - ox) / l->cell; if(cx_b >= l->cols) cx_b = l->cols - 1;
                 for(cy = cy_a; cy <= cy_b; cy++)
                 {
                     for(cx = cx_a; cx <= cx_b; cx++)
                     {
                         int id = l->cells[cy * l->cols + cx];
-                        int a, blk, bx, by, k;
-                        float gx0, gy0, gx1, gy1, tu, tv;
+                        int a, blk, bx, by, k, nb = l->half ? 4 : 3, T = l->half ? TILE_H : TILE, hi;
+                        float gx0, gy0, gx1, gy1, tu, tv, tk = l->half ? 0.5f : 1.0f;
                         if(id < 0) continue;
+                        /* lista de esta baldosa: opaca -> OP, huecos -> PT (solo con mezcla normal), el resto TR */
+                        if(pass_list < 0) hi = mode;
+                        else
+                        {
+                            int tl = (mode == 0 && tile_op[id]) ? PVR_LIST_OP_POLY : PVR_LIST_TR_POLY;
+                            if(tl != pass_list) continue;
+                            hi = tl == PVR_LIST_OP_POLY ? 8 : (tl == PVR_LIST_PT_POLY ? 9 : 4 + mode);
+                        }
                         /* zona util de la baldosa en coordenadas de juego */
-                        gx0 = ox + cx * CELL;
-                        gy0 = oy + cy * CELL;
-                        gx1 = gx0 + CELL; if(gx1 > ox + l->width) gx1 = ox + l->width;
-                        gy1 = gy0 + CELL; if(gy1 > oy + l->height) gy1 = oy + l->height;
+                        gx0 = ox + cx * l->cell;
+                        gy0 = oy + cy * l->cell;
+                        gx1 = gx0 + l->cell; if(gx1 > ox + l->width) gx1 = ox + l->width;
+                        gy1 = gy0 + l->cell; if(gy1 > oy + l->height) gy1 = oy + l->height;
                         /* posicion de la baldosa en el atlas */
-                        a = id / ATLAS_TILES;
-                        blk = id % ATLAS_TILES;
+                        a = id >> 8;
+                        blk = id & 255;
                         bx = by = 0;
-                        for(k = 0; k < 3; k++)
+                        for(k = 0; k < nb; k++)
                         {
                             by |= ((blk >> (2 * k)) & 1) << k;
                             bx |= ((blk >> (2 * k + 1)) & 1) << k;
                         }
-                        tu = bx * TILE + 1 - gx0;   /* u_texel = tu + gx */
-                        tv = by * TILE + 1 - gy0;
+                        tu = bx * T + 1 - gx0 * tk;   /* u_texel = tu + gx * tk */
+                        tv = by * T + 1 - gy0 * tk;
                         /* recorte al viewport */
                         {
                             float x0 = gx0, y0 = gy0, x1 = gx1, y1 = gy1;
@@ -729,13 +916,13 @@ static void draw_items(int first, int last, int below, float scale, float sx0, f
                             if(x1 > q->cx1) x1 = q->cx1;
                             if(y1 > q->cy1) y1 = q->cy1;
                             if(x1 <= x0 || y1 <= y0) continue;
-                            if(a != cur_a || l->bank != cur_bank || mode != cur_mode)
+                            if(a != cur_a || l->bank != cur_bank || hi != cur_mode)
                             {
-                                pvr_prim(get_hdr(a, l->bank, mode), sizeof(pvr_poly_hdr_t));
-                                cur_a = a; cur_bank = l->bank; cur_mode = mode;
+                                pvr_prim(get_hdr(a, l->bank, hi), sizeof(pvr_poly_hdr_t));
+                                cur_a = a; cur_bank = l->bank; cur_mode = hi;
                             }
                             quad(sx0 + x0 * scale, sy0 + y0 * scale, sx0 + x1 * scale, sy0 + y1 * scale,
-                                 (tu + x0) / ATLAS, (tv + y0) / ATLAS, (tu + x1) / ATLAS, (tv + y1) / ATLAS, col);
+                                 (tu + x0 * tk) / ATLAS, (tv + y0 * tk) / ATLAS, (tu + x1 * tk) / ATLAS, (tv + y1 * tk) / ATLAS, col);
                         }
                     }
                 }

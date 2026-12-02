@@ -36,6 +36,9 @@ void dc_layers_draw(int below, float scale, float x0, float y0, float bright);
 int dc_layers_qcount(void);
 int dc_layers_qz(int i);
 void dc_layer_draw_item(int i, float scale, float x0, float y0, float bright);
+/* pasada de dibujo por listas del PVR: list = PVR_LIST_OP_POLY / PT_POLY / TR_POLY, z = profundidad de la capa
+   (orden de pintado); list < 0 = ruta antigua (todo translucido, sin profundidad) */
+void dc_layers_set_pass(int list, float z);
 void dc_layers_update_palette(void);
 int dc_layers_banks_used(void);
 void dc_layers_pvr_ready(void);

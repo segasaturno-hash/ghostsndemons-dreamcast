@@ -29,8 +29,13 @@ typedef struct Instruction
     unsigned short step;
     ScriptVariant *theVal;
     ScriptVariant *theRef;
-    ScriptVariant *theRef2;
-    List *theRefList;
+    /* compat DC: theRefList solo lo usa CALL y theRef2 nunca CALL: comparten sitio (4 bytes menos por
+       instruccion). Quien mire theRefList debe comprobar antes que OpCode == CALL. */
+    union
+    {
+        ScriptVariant *theRef2;
+        List *theRefList;
+    };
     HRESULT (*functionRef)(ScriptVariant **, ScriptVariant **, int);
     union
     {

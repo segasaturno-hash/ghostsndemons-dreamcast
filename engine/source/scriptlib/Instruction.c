@@ -52,7 +52,7 @@ void Instruction_Clear(Instruction *pins)
         ScriptVariant_Clear(pins->theVal);
         free((void *)pins->theVal);
     }
-    if(pins->theRefList)
+    if(pins->OpCode == CALL && pins->theRefList)
     {
         List_Clear(pins->theRefList);
         free(pins->theRefList);

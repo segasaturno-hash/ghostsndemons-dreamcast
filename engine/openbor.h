@@ -1900,6 +1900,9 @@ typedef struct entity
     Varlist *varlist;
     s_drawmethod drawmethod;
     s_scripts *scripts;
+    float dc_lx, dc_lz;         /* compat DC: posicion en la ultima comprobacion de suelo (adjust_base) */
+    unsigned dc_lt;             /* y cuando (time); 0 = nunca */
+    unsigned char dc_in_ans, dc_pend_ans;   /* compat DC: script de animacion en curso / pedido de nuevo mientras corria */
 } entity;
 
 

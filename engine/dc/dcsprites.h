@@ -40,6 +40,6 @@ void dc_frame_end(unsigned frame_us, unsigned logic_us, unsigned draw_us);
 void dc_frame_dump(const char *why);
 
 /* video.c */
-void dc_spr_draw_all(float scale, float x0, float y0, float bright);
+void dc_spr_draw_list(int list, float scale, float x0, float y0, float bright);   /* list: PVR_LIST_OP_POLY / TR_POLY / PT_POLY */
 
 #endif

@@ -35,6 +35,9 @@
 #include "filecache.h"
 #include "globals.h"
 #include "openbor.h"
+#ifdef DC
+#include <kos/mutex.h>
+#endif
 
 #ifdef PS2
 #include <sifdev.h>
@@ -429,18 +432,23 @@ static int dc_lookup(const char *filename, int *start, int *size)
 extern unsigned long long compat_phase_us[8];
 extern unsigned long long timer_us_gettime64(void);
 int dc_rawreads = 0;
+/* el pak es un solo descriptor: el hilo que lee la musica por delante y el juego no pueden mezclar
+   lseek+read */
+static mutex_t dc_raw_mtx = MUTEX_INITIALIZER;
 static int dc_rawread(int at, void *dst, int len)
 {
     int done = 0, r;
     unsigned long long t0 = timer_us_gettime64();
+    mutex_lock(&dc_raw_mtx);
     dc_rawreads++;
-    if(lseek(pakfd, at, SEEK_SET) < 0) return -1;
+    if(lseek(pakfd, at, SEEK_SET) < 0) { mutex_unlock(&dc_raw_mtx); return -1; }
     while(done < len)
     {
         r = read(pakfd, (char *)dst + done, len - done);
         if(r <= 0) break;
         done += r;
     }
+    mutex_unlock(&dc_raw_mtx);
     compat_phase_us[6] += timer_us_gettime64() - t0;   /* lectura real del GD */
     return done;
 }

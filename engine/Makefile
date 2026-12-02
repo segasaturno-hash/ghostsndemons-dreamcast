@@ -553,6 +553,10 @@ CFLAGS         += -Wno-error=stringop-truncation \
                   -Wno-error=format-overflow
 # dependencias de cabeceras: si cambia un .h se recompilan los .c que lo usan
 CFLAGS         += -MMD -MP
+# optimizacion de CPU (el SH4 real va mas lento que Flycast): -O3 y LTO (inlining entre ficheros: el interprete
+# de scripts llama a ScriptVariant_* y a las funciones del motor en otros .c)
+CFLAGS         += -O3 -flto=auto -fno-fat-lto-objects
+LDFLAGS        += -O3 -flto=auto
 endif
 
 

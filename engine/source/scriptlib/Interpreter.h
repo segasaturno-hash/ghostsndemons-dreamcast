@@ -24,8 +24,6 @@ typedef struct Interpreter
     List paramList;
     Stack theDataStack;
     Stack theLabelStack;
-    Parser theParser;
-    pp_context theContext;
 
     Instruction **pCurrentInstruction;
     Instruction **pCurrentCall;
@@ -53,7 +51,14 @@ typedef struct Interpreter
     void **compat_imports;      // compat: ImportNodes usados (con referencia), para poder liberar la cache
     int compat_nimports;
     void *compat_slab;          // compat: bloque unico con todas las instrucciones compiladas
+    int compat_small;           // compat: tras compilar se recorto la reserva a INTERPRETER_RT_SIZE
+    /* compat DC: solo para analizar y compilar; van al final para poder recortar la reserva del interprete
+       tras compilar (Script_Compile). Con compat_small no se deben tocar. */
+    Parser theParser;
+    pp_context theContext;
 } Interpreter;
+
+#define INTERPRETER_RT_SIZE (offsetof(Interpreter, theParser))
 
 void Interpreter_Init(Interpreter *pinterpreter, LPCSTR name, List *pflist);
 void Interpreter_Clear(Interpreter *pinterpreter);
