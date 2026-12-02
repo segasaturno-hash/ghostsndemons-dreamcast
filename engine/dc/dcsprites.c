@@ -16,6 +16,7 @@
 extern s_videomodes videomodes;
 int dc_spr_capture = 0;
 int dc_overlay_dirty = 1;
+int dc_trz = 0;                 /* trazas de dibujo (se activa con data/dcdebug.txt, desde openbor.c) */
 
 /* ------------------------------------------------------------------ cache de texturas */
 
@@ -1395,7 +1396,14 @@ static void emit_one_sprite(int x, int y, s_sprite *s, s_drawmethod *dm, int fla
     nat_frame_t *nf, *nf0;
     float zx = 1, zy = 1, cx, cy, l, tp, r, b, shift = 0, uw, vh;
     int fill, i, rot = 0, bank = -1, stub, mode;
-    if(ncmds >= MAX_CMDS) return;
+    /* traza (solo con data/dcdebug.txt, dc_trz): descartes y sprites grandes, 1 vez cada 120 cuadros */
+    int trz = dc_trz && s && (frame_no % 120) == 0;
+    if(ncmds >= MAX_CMDS)
+    {
+        if(dc_trz && (frame_no % 120) == 0)
+            printf("[dibujo] DESCARTADO: buffer de comandos lleno (%d de %d), sprite %dx%d\n", ncmds, MAX_CMDS, s ? s->width : 0, s ? s->height : 0);
+        return;
+    }
     if(flag && (!dm->scalex || !dm->scaley)) return;
     fill = flag && dm->fillcolor != TRANSPARENT_IDX;
     pal = (const unsigned *)((flag && dm->table) ? dm->table : s->palette);
@@ -1422,7 +1430,16 @@ static void emit_one_sprite(int x, int y, s_sprite *s, s_drawmethod *dm, int fla
             pp->first_frame = frame_no;
         }
     }
-    if(!t || !t->used) return;
+    if(!t || !t->used)
+    {
+        if(trz && s->width * s->height > 8000)
+            printf("[dibujo] SIN TEXTURA: sprite %dx%d en %d,%d nativo %d (nf %s) VRAM libre %u KB\n", s->width, s->height, x, y,
+                   nat_on == 1, nf0 ? "si" : "no", (unsigned)(pvr_mem_available() / 1024));
+        return;
+    }
+    if(trz && s->width * s->height > 150000)
+        printf("[dibujo] grande: %dx%d en %d,%d (pivote %d,%d) textura %s %dx%d modo %d\n", s->width, s->height, x, y,
+               s->centerx, s->centery, nf0 ? "nativa" : "dinamica", t->tw, t->th, mode);
     cx = s->centerx + (flag ? dm->centerx : 0);
     cy = s->centery + (flag ? dm->centery : 0);
     if(flag)
@@ -1479,7 +1496,12 @@ static void emit_one_sprite(int x, int y, s_sprite *s, s_drawmethod *dm, int fla
             if(dm->clipx + dm->clipw < x1) x1 = dm->clipx + dm->clipw;
             if(dm->clipy + dm->cliph < y1) y1 = dm->clipy + dm->cliph;
         }
-        if(!clip_axis(c, x0, y0, x1, y1)) return;
+        if(!clip_axis(c, x0, y0, x1, y1))
+        {
+            if(trz && s->width * s->height > 150000)
+                printf("[dibujo] grande FUERA de pantalla: %dx%d en %d,%d (pantalla %.0fx%.0f)\n", s->width, s->height, x, y, x1, y1);
+            return;
+        }
     }
     /* overlay sin banco nativo (textura de la ruta antigua, transparente = 0): como antes, a la mitad */
     if(mode == 5 && (!nf || fill)) mode = 1;

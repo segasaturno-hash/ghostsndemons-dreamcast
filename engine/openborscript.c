@@ -10521,6 +10521,20 @@ HRESULT openbor_projectile(ScriptVariant **varlist , ScriptVariant **pretvar, in
 
     int relative;
 
+#ifdef DC
+    {
+        extern int dc_profile;
+        extern Varlist global_var_list;
+        extern ScriptVariant *Varlist_GetByName(Varlist *varlist, char *theName);
+        if(dc_profile && self)
+        {
+            ScriptVariant *nv = Varlist_GetByName(&global_var_list, "nrshot");
+            printf("[lanza] nrshot %d mp %d anim %d frame %d\n", nv && nv->vt == VT_INTEGER ? (int)nv->lVal : -1,
+                   self->mp, self->animnum, self->animpos);
+        }
+    }
+#endif
+
     if(paramCount >= 1 && varlist[0]->vt == VT_INTEGER && varlist[0]->lVal)
     {
         relative = 1;
@@ -14512,6 +14526,13 @@ HRESULT openbor_updateframe(ScriptVariant **varlist , ScriptVariant **pretvar, i
         goto updateframe_error;
     }
 
+#ifdef DC
+    {
+        extern int dc_trz;
+        if(dc_trz && e->modeldata.name[0] == 'f' && !strcmp(e->modeldata.name, "fortress"))
+            printf("[jefe] updateframe(%d) anim %d frame %d x %.0f\n", (int)f, e->animnum, e->animpos, e->position.x);
+    }
+#endif
     update_frame(e, (int)f);
 
     return S_OK;
@@ -14528,6 +14549,14 @@ HRESULT openbor_performattack(ScriptVariant **varlist , ScriptVariant **pretvar,
     entity *e;
 
     *pretvar = NULL;
+#ifdef DC
+    {
+        extern int dc_trz;
+        entity *e0 = (paramCount >= 1 && varlist[0]->vt == VT_PTR) ? (entity *)varlist[0]->ptrVal : NULL;
+        if(dc_trz && e0 && e0->modeldata.name[0] == 'f' && !strcmp(e0->modeldata.name, "fortress"))
+            printf("[jefe] performattack ENTRADA: %d parametros, anim actual %d frame %d\n", paramCount, e0->animnum, e0->animpos);
+    }
+#endif
     if(paramCount < 1)
     {
         goto performattack_error;
@@ -14568,6 +14597,13 @@ HRESULT openbor_performattack(ScriptVariant **varlist , ScriptVariant **pretvar,
     {
         goto performattack_error;
     }
+#ifdef DC
+    {
+        extern int dc_trz;
+        if(dc_trz && e->modeldata.name[0] == 'f' && !strcmp(e->modeldata.name, "fortress"))
+            printf("[jefe] performattack: anim %d (actual %d frame %d) x %.0f\n", (int)anim, e->animnum, e->animpos, e->position.x);
+    }
+#endif
     if(paramCount > 2 && FAILED(ScriptVariant_IntegerValue(varlist[2], &resetable)))
     {
         goto performattack_error;

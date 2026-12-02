@@ -1911,7 +1911,35 @@ void copy_all_scripts(s_scripts *src, s_scripts *dest, int method)
     }
 }
 
+#ifdef DC
+static void execute_animation_script_real(entity *ent);
+/* compat 2397: el interprete de la 4111 no soporta llamadas anidadas del MISMO script: si dentro del script de
+   animacion se hace updateframe(), que vuelve a ejecutarlo, el script exterior termina ahi (bReset). Funciones del
+   mod como rose.c attack() hacen "updateframe(self,0); performattack(self, anim)" y el performattack nunca se
+   ejecutaba (el castillo de st2 repetia attack1 y se iba). Si se pide el script de animacion de una entidad mientras
+   ya corre, se aplaza y se ejecuta al terminar el exterior, con el estado en que haya quedado la entidad. */
 void execute_animation_script(entity *ent)
+{
+    int guard = 0;
+    if(ent->dc_in_ans)
+    {
+        ent->dc_pend_ans = 1;
+        return;
+    }
+    ent->dc_in_ans = 1;
+    do
+    {
+        ent->dc_pend_ans = 0;
+        execute_animation_script_real(ent);
+    }
+    while(ent->dc_pend_ans && ++guard < 4);
+    ent->dc_in_ans = 0;
+    ent->dc_pend_ans = 0;
+}
+static void execute_animation_script_real(entity *ent)
+#else
+void execute_animation_script(entity *ent)
+#endif
 {
     ScriptVariant tempvar;
     int is1 = 0, is2 = 0;
@@ -1931,6 +1959,15 @@ void execute_animation_script(entity *ent)
 #endif
     is1 = Script_IsInitialized(s1);
     is2 = Script_IsInitialized(s2);
+#ifdef DC
+    {
+        extern int dc_trz;
+        if(dc_trz && ent->modeldata.name[0] == 'f' && !strcmp(ent->modeldata.name, "fortress") && ent->animnum == ANI_ATTACK1 &&
+           (ent->animpos >= 30 || ent->animpos <= 1))
+            printf("[jefe] script de animacion: attack1 fotograma %d (de %d) t %u x %.0f modelo %d defecto %d reset %d\n", ent->animpos,
+                   ent->animation->numframes, (unsigned)time, ent->position.x, is1, is2, cs->pinterpreter ? cs->pinterpreter->bReset : -1);
+    }
+#endif
     if(is1 || is2)
     {
         if(cs->pinterpreter && cs->pinterpreter->bReset)
@@ -16134,6 +16171,16 @@ void update_frame(entity *ent, int f)
 
     if(f >= anim->numframes) // prevent a crash with invalid frame index.
     {
+#ifdef DC
+        /* compat 2397: los scripts que avanzan el fotograma a mano (updateframe(self, animpos+1), p.ej. trepar las
+           escaleras con PAIN5) pasan del final de una animacion con loop: vuelve al principio del bucle en lugar de
+           quedarse en el ultimo fotograma (sin animacion de trepar) */
+        if(f == anim->numframes && anim->loop.mode)
+        {
+            f = anim->loop.frame.min;
+        }
+        else
+#endif
         return;
     }
 
@@ -17600,7 +17647,10 @@ entity *check_platform_below_entity(entity *e)
         {
             plat = PL(i);
             a = plat->position.y + plat->animation->platform[plat->animpos][7];
-            if(a < e->position.y + 4 && plat->position.y < e->position.y  && a > maxa)
+            /* compat 2397: la base de la plataforma puede estar A LA MISMA altura que la entidad (<=, la 4111 exige <).
+               Las escaleras de st2 dejan a Arthur en y 767 con la plataforma del borde en 767 (techo 768): con < no la
+               ve, el suelo se queda abajo y se cae al terminar de trepar */
+            if(a < e->position.y + 4 && plat->position.y <= e->position.y  && a > maxa)
             {
                 maxa = a;
                 ind = i;
@@ -18749,6 +18799,17 @@ void adjust_base(entity *e, entity **pla)
         self->landed_on_platform = other;
     }
 
+#ifdef DC
+    /* compat 2397: trepando una escalera (PAIN5 subiendo, PAIN8 bajando) el script del mod mueve a Arthur con
+       "position"; si arranca desde una plataforma (escaleras del segundo piso de st2), el motor le fijaba la altura
+       al techo de la plataforma en cada tick y no podia subir. Estando por encima del techo se suelta. */
+    if(self->landed_on_platform && (self->modeldata.type & TYPE_PLAYER) && self->inpain &&
+       (self->animnum == ANI_PAIN5 || self->animnum == ANI_PAIN8) &&
+       self->position.y > self->landed_on_platform->position.y + self->landed_on_platform->animation->platform[self->landed_on_platform->animpos][7] + 0.01f)
+    {
+        self->landed_on_platform = NULL;
+    }
+#endif
     if( (plat = self->landed_on_platform) )
     {
         if(!(plat->update_mark & 8))
@@ -28482,6 +28543,20 @@ void spawnplayer(int index)
         shutdown(1, "Fatal: unable to spawn player from '%s'\n", p.name);
     }
 
+#ifdef DC
+    /* compat 2397: el jugador aparece a altura 0; si ese punto esta dentro de una pared (la rampa del jefe de st2:
+       spawn1 200 0 1, pared de 36) la 4111 lo subia encima en el primer tick. Con el suelo "a la altura o por debajo"
+       (adjust_base) se quedaba dentro, bajo el camino, y habia que saltar para ponerse en la colision buena. */
+    {
+        entity *pe = player[index].ent;
+        int w = checkwall_below(pe->position.x, pe->position.z, 9999999);
+        if(w >= 0 && level->walls[w].height < MAX_WALL_HEIGHT && (float)level->walls[w].height > pe->position.y)
+        {
+            pe->position.y = (float)level->walls[w].height;
+            pe->base = pe->position.y;
+        }
+    }
+#endif
     player[index].ent->playerindex = index;
     if(nomaxrushreset[4] >= 1)
     {
@@ -28650,6 +28725,25 @@ void update_scroller()
                 advancex = (float)skip;
                 level->pos = skip;
                 player[0].ent->position.x = (float)skip + 120;
+                {
+                    /* encima del suelo que haya bajo el (si no, queda dentro de una pared, cae por el hueco y reinicia) */
+                    int w = checkwall_below(player[0].ent->position.x, player[0].ent->position.z, 9999999);
+                    if(w >= 0)
+                    {
+                        player[0].ent->position.y = player[0].ent->base = (float)level->walls[w].height;
+                        player[0].ent->velocity.y = 0;
+                    }
+                }
+                if(testpackfile("data/dcautoup.txt", packfile) >= 0)
+                {
+                    /* prueba de escaleras: Arthur directo al pie de la escalera de x 4560 (altura 608), sin esperar a que se genere */
+                    advancex = 4300;      /* la camara cerca de la escalera; las apariciones empiezan en "skip" y salen todas de golpe */
+                    level->pos = 4300;
+                    player[0].ent->position.x = 4552;
+                    player[0].ent->position.y = 608;
+                    player[0].ent->base = 608;
+                    player[0].ent->velocity.y = 0;
+                }
                 printf("[salto] camara en %d, siguiente aparicion %d de %d\n", skip, current_spawn, level->numspawns);
                 skip = -3;
             }
@@ -28657,9 +28751,101 @@ void update_scroller()
                 /* depuracion: estado de Arthur cada 2 s (solo con data/dcauto.txt) */
                 static u32 nxt = 0;
                 entity *pe = player[0].ent;
-                if(testpackfile("data/dcauto.txt", packfile) >= 0 && time >= nxt)
+                static int lad_up = -1;
+                static entity *lad_done = NULL;
+                if(lad_up < 0) lad_up = testpackfile("data/dcautoup.txt", packfile) >= 0;
+                if(lad_up && pe && skip == -3)
                 {
-                    nxt = time + GAME_SPEED * 2;
+                    /* prueba de escaleras: coloca a Arthur al pie de la primera "lader" visible que aun no haya probado */
+                    int li;
+                    for(li = 0; li < ent_max; li++)
+                    {
+                        entity *e = ent_list[li];
+                        if(e->exists && e != lad_done && !strcmp(e->modeldata.name, "lader") && time > GAME_SPEED * 6 && e->position.y < 700 &&
+                           lad_done == NULL)
+                        {
+                            lad_done = e;
+                            advancex = e->position.x - 240;    /* la camara al lado, para que el limite de pantalla no lo empuje */
+                            level->pos = (int)advancex;
+                            pe->position.x = e->position.x;
+                            pe->position.z = e->position.z;
+                            pe->position.y = e->position.y;
+                            pe->base = e->position.y;
+                            pe->velocity.y = 0;
+                            printf("[escalera] arthur colocado en x %.0f z %.0f a %.0f (escalera alto %d)\n", e->position.x, e->position.z, e->position.y, e->health);
+                            break;
+                        }
+                    }
+                }
+                if(lad_up && pe && pe->exists && pe->position.y > 700)
+                {
+                    /* traza de escaleras: una linea cada vez que cambia la animacion, el suelo o el estado de Arthur,
+                       con las plataformas que hay bajo sus pies (en x,z), tenga la altura que tenga */
+                    static int s_anim = -99, s_base = -99999, s_sp = -9, s_land = -9, s_ypos = -99999;
+                    int base_i = (int)pe->base, ypos_i = (int)pe->position.y;
+                    int sp = pe->modeldata.subject_to_platform, land = pe->landed_on_platform != NULL;
+                    if(pe->animnum != s_anim || base_i != s_base || sp != s_sp || land != s_land ||
+                       (pe->velocity.y != 0 && ((time & 3) == 0) && ypos_i != s_ypos))
+                    {
+                        int li, nplat = 0;
+                        entity *below = check_platform_below_entity(pe);
+                        s_anim = pe->animnum; s_base = base_i; s_sp = sp; s_land = land; s_ypos = ypos_i;
+                        printf("[sube] t %u anim %d a %.1f base %.1f vy %.2f x %.1f z %.1f | sub_plat %d antigrav %.2f aterrizado %d salto %d dolor %d accion %d | suelo-plat %s\n",
+                               (unsigned)time, pe->animnum, pe->position.y, pe->base, pe->velocity.y, pe->position.x, pe->position.z,
+                               sp, pe->modeldata.antigravity, land, pe->jumping, pe->inpain, pe->takeaction != NULL,
+                               below ? below->modeldata.name : "NINGUNA");
+                        for(li = 0; li < ent_max && nplat < 8; li++)
+                        {
+                            entity *e = ent_list[li];
+                            if(e->exists && e != pe && e->animation && e->animation->platform && e->animation->platform[e->animpos][7] &&
+                               testplatform(e, pe->position.x, pe->position.z, NULL))
+                            {
+                                printf("      bajo x,z: %s y %.0f altura %.0f -> techo %.0f anim %d\n", e->modeldata.name, e->position.y,
+                                       e->animation->platform[e->animpos][7], e->position.y + e->animation->platform[e->animpos][7], e->animnum);
+                                nplat++;
+                            }
+                        }
+                        if(!nplat) printf("      bajo x,z: ninguna plataforma\n");
+                    }
+                }
+                {
+                    /* traza del jefe de st2 (con data/dcdebug.txt): estado de los actores del jefe cada 2 s */
+                    extern int dc_trz;
+                    static u32 bnx = 0;
+                    dc_trz = 1;
+                    {
+                        /* cada cambio de animacion del castillo, con su x y quien manda (takeaction) */
+                        static int fa = -99;
+                        int li2;
+                        for(li2 = 0; li2 < ent_max; li2++)
+                        {
+                            entity *e2 = ent_list[li2];
+                            if(e2->exists && !strcmp(e2->modeldata.name, "fortress") && e2->animnum != fa)
+                            {
+                                printf("[jefe] cambio de animacion %d -> %d  t %u x %.0f frame %d accion %d atacando %d idle %d animando %d\n", fa, e2->animnum,
+                                       (unsigned)time, e2->position.x, e2->animpos, e2->takeaction != NULL, e2->attacking, e2->idling, e2->animating);
+                                fa = e2->animnum;
+                            }
+                        }
+                    }
+                    if(time >= bnx)
+                    {
+                        int li;
+                        bnx = time + GAME_SPEED * 2;
+                        for(li = 0; li < ent_max; li++)
+                        {
+                            entity *e = ent_list[li];
+                            if(e->exists && (!strcmp(e->modeldata.name, "fortress") || !strcmp(e->modeldata.name, "boss2bg") ||
+                                             !strcmp(e->modeldata.name, "fortcan") || !strcmp(e->modeldata.name, "levelbg")))
+                                printf("[jefe] t %u %s x %.0f z %.0f a %.0f anim %d frame %d salud %d camara %.0f vive %d pantalla x %.0f\n", (unsigned)time,
+                                       e->modeldata.name, e->position.x, e->position.z, e->position.y, e->animnum, e->animpos, e->health,
+                                       (double)advancex, e->exists, (double)(e->position.x - advancex));
+                        }
+                    }
+                }
+                if(testpackfile("data/dcauto.txt", packfile) >= 0 && (time >= nxt || (lad_up && (time & 63) == 0)))
+                {
+                    nxt = time + GAME_SPEED * (lad_up ? 8 : 2);
                     if(pe)
                     {
                         printf("[arthur] t %u pos %.0f %.0f %.1f base %.1f vy %.2f anim %d salud %d falling %d existe %d pared %d\n",
@@ -29553,6 +29739,10 @@ void inputrefresh()
                 if((t % 110) < 10)
                 {
                     h |= FLAG_JUMP;
+                }
+                if(testpackfile("data/dcautoup.txt", packfile) >= 0)   /* prueba de escaleras: arriba pulsado siempre, sin atacar ni saltar */
+                {
+                    h = FLAG_MOVEUP;
                 }
                 pl->releasekeys = (h | pl->keys) - h;
                 pl->keys = h;
