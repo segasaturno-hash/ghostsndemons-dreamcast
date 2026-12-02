@@ -697,6 +697,21 @@ int isLoadingScreenTypeBar(e_loadingScreenType what)
     return (what & LS_TYPE_BAR) == LS_TYPE_BAR;
 }
 
+#ifdef DC
+/* compat: las barras de carga de GnD (x=-100 ancho 590; la otra y=1260) estan puestas para otra geometria y
+   update_loading les suma el margen del marco (hShift 80, vShift 20): una salia fina por el borde de abajo y la otra
+   desplazada a la derecha. Aqui: centrada, 400 px, a 30 px del borde inferior (ya descontado el margen). */
+static void compat_fix_loadbar(s_loadingbar *s)
+{
+    if(s->set & LS_TYPE_BAR)
+    {
+        s->bar_position.x = 40 - videomodes.hShift;
+        s->bar_position.y = videomodes.vRes - 30 - videomodes.vShift;
+        s->bsize = videomodes.hRes - 80;
+    }
+}
+#endif
+
 char *fill_s_loadingbar(s_loadingbar *s, e_loadingScreenType set, int bx, int by, int bsize, int tx, int ty, int tf, int ms)
 {
     switch (set)
@@ -2514,6 +2529,30 @@ void execute_updateentity_script(entity *ent)
     if(ent->modeldata.name[0] == 'f' && !strcmp(ent->modeldata.name, "floor") && compat_floor_idle(ent))
     {
         return;
+    }
+    /* mas scripts que por tick solo hacen algo en un caso concreto (no-ops exactos el resto del tiempo):
+       - watfl (cascadas de st3, 20 a la vez): watfl.c solo actua si la entidad esta en la animacion FOLLOW10;
+       - plat (plataformas de st3, 14): pltd.c solo hace killentity(self) si la global "pltd" vale 1. */
+    if(ent->modeldata.name[0] == 'w' && !strcmp(ent->modeldata.name, "watfl") &&
+            !(animfollows && max_follows >= 10 && ent->animnum == animfollows[9]))   /* animfollows[9] = ANI_FOLLOW10 */
+    {
+        return;
+    }
+    if(ent->modeldata.name[0] == 'p' && !strcmp(ent->modeldata.name, "plat"))
+    {
+        static u32 pt = 0xFFFFFFFFu;
+        static int pltd1 = 0;
+        if(pt != (u32)time)
+        {
+            ScriptVariant *v = Varlist_GetByName(&global_var_list, "pltd");
+            LONG lv = 0;
+            pt = (u32)time;
+            pltd1 = (v && SUCCEEDED(ScriptVariant_IntegerValue(v, &lv)) && lv == 1);
+        }
+        if(!pltd1)
+        {
+            return;
+        }
     }
 #endif
     if(Script_IsInitialized(cs))
@@ -10908,6 +10947,9 @@ int load_models()
 
     free_modelcache();
 
+#ifdef DC
+    compat_fix_loadbar(&loadingbg[0]);
+#endif
     if(isLoadingScreenTypeBg(loadingbg[0].set))
     {
         // New alternative background path for PSP
@@ -13361,12 +13403,7 @@ void load_level(char *filename)
     {
         loadingbg[1].set = LS_TYPE_BAR;
     }
-    if(loadingbg[1].set == LS_TYPE_BAR && loadingbg[1].bar_position.y > videomodes.vRes)
-    {
-        loadingbg[1].bar_position.x = 40;
-        loadingbg[1].bar_position.y = videomodes.vRes - 40;
-        loadingbg[1].bsize = videomodes.hRes - 80;
-    }
+    compat_fix_loadbar(&loadingbg[1]);
     clearscreen(vscreen);
 #endif
     if(isLoadingScreenTypeBg(loadingbg[1].set))
