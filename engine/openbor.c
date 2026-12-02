@@ -18352,7 +18352,22 @@ void check_gravity(entity *e)
     tempself = self;
     self = e;
 
+#ifdef DC
+    /* compat: adjust_base (suelo bajo la entidad: paredes, agujeros, plataformas, basemap) se recalculaba en cada tick
+       para todas las entidades. Una entidad quieta y en su suelo (misma x,z, y == base, sin velocidad vertical ni
+       caida) no cambia de suelo salvo que algo se mueva debajo: se recalcula 1 de cada 4 ticks (maximo 20 ms
+       de retraso en caer si le quitan el suelo) y siempre que se mueva, salte o caiga. */
+    if(!(e->dc_lt && e->position.x == e->dc_lx && e->position.z == e->dc_lz && e->position.y == e->base &&
+            !e->velocity.y && !e->falling && (u32)(time - e->dc_lt) < 4))
+    {
+        adjust_base(self, &plat);
+        e->dc_lx = e->position.x;
+        e->dc_lz = e->position.z;
+        e->dc_lt = (unsigned)time ? (unsigned)time : 1;
+    }
+#else
     adjust_base(self, &plat);
+#endif
 
     if(!is_frozen(self) )// Incase an entity is in the air, don't update animations
     {

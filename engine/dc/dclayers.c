@@ -80,7 +80,8 @@ static unsigned char tilebuf[TILE * TILE] __attribute__((aligned(32)));
 static unsigned char twbuf[TILE * TILE] __attribute__((aligned(32)));
 
 /* cabeceras compiladas: [atlas][banco][modo] */
-#define NMODES 4
+#define NMODES 10       /* 0..3 ruta antigua, 4..7 translucida con z, 8 opaca (OP), 9 recorte (PT) */
+static unsigned char tile_op[MAX_ATLAS * 256];     /* baldosa sin ningun texel transparente: va a la lista OP */
 static pvr_poly_hdr_t hdrs[MAX_ATLAS][BANKS][NMODES];
 static unsigned char hdr_ok[MAX_ATLAS][BANKS][NMODES];
 
@@ -207,7 +208,7 @@ static int new_atlas(int half)
     return a;
 }
 
-static int store_tile(int bank, int half)
+static int store_tile(int bank, int half, int opaque)
 {
     unsigned int h1 = 2166136261u, h2 = (unsigned int)bank * 7919u + 1 + (unsigned int)half * 104729u;
     int i, slot, id, blk, a;
@@ -238,6 +239,7 @@ static int store_tile(int bank, int half)
     }
     blk = atlas_fill[a]++;
     id = a * 256 + blk;
+    tile_op[id] = (unsigned char)opaque;
     pvr_txr_load(twbuf, (unsigned char *)atlas[a] + blk * n, n);
     ntiles++;
     hkey1[slot] = h1;
@@ -491,7 +493,7 @@ static dc_layer *build(rowsrc *s, int neon, int half)
         }
         for(cx = 0; cx < l->cols; cx++)
         {
-            int x0 = cx * C - 1, empty = 1;
+            int x0 = cx * C - 1, empty = 1, hasz = 0;
             for(y = 0; y < T; y++)
             {
                 unsigned char *r = rows[y] + 1;
@@ -507,9 +509,10 @@ static dc_layer *build(rowsrc *s, int neon, int half)
                     }
                     d[x] = (unsigned char)remap[idx];
                     if(d[x]) empty = 0;
+                    else hasz = 1;
                 }
             }
-            l->cells[cy * l->cols + cx] = empty ? -1 : store_tile(l->bank, half);
+            l->cells[cy * l->cols + cx] = empty ? -1 : store_tile(l->bank, half, !hasz);
         }
     }
     for(i = 0; i < T; i++) free(rows[i]);
@@ -678,18 +681,52 @@ static int blend_mode(int alpha)
     }
 }
 
-static pvr_poly_hdr_t *get_hdr(int a, int bank, int mode)
+/* Pasada de dibujo (dcsprites.c, listas del PVR): pass_list < 0 = ruta antigua (todo en la lista translucida con
+   profundidad "siempre"). Si no: PVR_LIST_OP_POLY (baldosas opacas: sin mezcla, con z), PVR_LIST_PT_POLY (con huecos
+   binarios: recorte por alfa) o PVR_LIST_TR_POLY (modos de mezcla, con z y sin escribir). pass_z = profundidad de
+   esta capa en el orden de pintado (mas alto = mas cerca). */
+static int pass_list = -1;
+static float pass_z = 1.0f;
+void dc_layers_set_pass(int list, float z)
+{
+    pass_list = list;
+    pass_z = z;
+}
+
+/* hi: 0..3 modos de la ruta antigua; 4..7 translucida con profundidad (modo = hi - 4); 8 opaca (OP); 9 recorte (PT) */
+static pvr_poly_hdr_t *get_hdr(int a, int bank, int hi)
 {
     pvr_poly_cxt_t cxt;
-    if(!hdr_ok[a][bank][mode])
+    int mode = hi >= 4 && hi <= 7 ? hi - 4 : (hi < 4 ? hi : 0);
+    int list = hi == 8 ? PVR_LIST_OP_POLY : (hi == 9 ? PVR_LIST_PT_POLY : PVR_LIST_TR_POLY);
+    if(!hdr_ok[a][bank][hi])
     {
-        pvr_poly_cxt_txr(&cxt, PVR_LIST_TR_POLY, PVR_TXRFMT_PAL8BPP | PVR_TXRFMT_8BPP_PAL(bank),
+        pvr_poly_cxt_txr(&cxt, list, PVR_TXRFMT_PAL8BPP | PVR_TXRFMT_8BPP_PAL(bank),
                          ATLAS, ATLAS, atlas[a], atlas_kind[a] == 1 ? PVR_FILTER_NONE : PVR_FILTER_BILINEAR);
-        cxt.depth.comparison = PVR_DEPTHCMP_ALWAYS;
-        cxt.depth.write = PVR_DEPTHWRITE_DISABLE;
+        if(hi < 4)
+        {
+            cxt.depth.comparison = PVR_DEPTHCMP_ALWAYS;
+            cxt.depth.write = PVR_DEPTHWRITE_DISABLE;
+        }
+        else if(hi >= 8)
+        {
+            cxt.depth.comparison = PVR_DEPTHCMP_GREATER;
+            cxt.depth.write = PVR_DEPTHWRITE_ENABLE;
+        }
+        else
+        {
+            cxt.depth.comparison = PVR_DEPTHCMP_GREATER;
+            cxt.depth.write = PVR_DEPTHWRITE_DISABLE;
+        }
         cxt.txr.env = PVR_TXRENV_MODULATEALPHA;
         cxt.txr.uv_clamp = PVR_UVCLAMP_UV;
         cxt.gen.culling = PVR_CULLING_NONE;
+        if(hi >= 8)
+        {
+            pvr_poly_compile(&hdrs[a][bank][hi], &cxt);
+            hdr_ok[a][bank][hi] = 1;
+            return &hdrs[a][bank][hi];
+        }
         cxt.blend.src_enable = PVR_BLEND_DISABLE;
         cxt.blend.dst_enable = PVR_BLEND_DISABLE;
         switch(mode)
@@ -708,10 +745,10 @@ static pvr_poly_hdr_t *get_hdr(int a, int bank, int mode)
             cxt.blend.dst = PVR_BLEND_INVSRCALPHA;
             break;
         }
-        pvr_poly_compile(&hdrs[a][bank][mode], &cxt);
-        hdr_ok[a][bank][mode] = 1;
+        pvr_poly_compile(&hdrs[a][bank][hi], &cxt);
+        hdr_ok[a][bank][hi] = 1;
     }
-    return &hdrs[a][bank][mode];
+    return &hdrs[a][bank][hi];
 }
 
 unsigned dc_layer_area = 0, dc_layer_quads = 0;    /* medida: pixeles y quads de capas por cuadro */
@@ -720,7 +757,7 @@ static void quad(float x0, float y0, float x1, float y1, float u0, float v0, flo
     pvr_vertex_t v;
     dc_layer_quads++;
     dc_layer_area += (unsigned)fabsf((x1 - x0) * (y1 - y0));
-    v.argb = col; v.oargb = 0; v.z = 1.0f;
+    v.argb = col; v.oargb = 0; v.z = pass_z;
     v.flags = PVR_CMD_VERTEX;
     v.x = x0; v.y = y0; v.u = u0; v.v = v0; pvr_prim(&v, sizeof(v));
     v.x = x1; v.y = y0; v.u = u1; v.v = v0; pvr_prim(&v, sizeof(v));
@@ -790,9 +827,17 @@ static void draw_items(int first, int last, int below, float scale, float sx0, f
                     for(cx = cx_a; cx <= cx_b; cx++)
                     {
                         int id = l->cells[cy * l->cols + cx];
-                        int a, blk, bx, by, k, nb = l->half ? 4 : 3, T = l->half ? TILE_H : TILE;
+                        int a, blk, bx, by, k, nb = l->half ? 4 : 3, T = l->half ? TILE_H : TILE, hi;
                         float gx0, gy0, gx1, gy1, tu, tv, tk = l->half ? 0.5f : 1.0f;
                         if(id < 0) continue;
+                        /* lista de esta baldosa: opaca -> OP, huecos -> PT (solo con mezcla normal), el resto TR */
+                        if(pass_list < 0) hi = mode;
+                        else
+                        {
+                            int tl = (mode == 0 && tile_op[id]) ? PVR_LIST_OP_POLY : PVR_LIST_TR_POLY;
+                            if(tl != pass_list) continue;
+                            hi = tl == PVR_LIST_OP_POLY ? 8 : (tl == PVR_LIST_PT_POLY ? 9 : 4 + mode);
+                        }
                         /* zona util de la baldosa en coordenadas de juego */
                         gx0 = ox + cx * l->cell;
                         gy0 = oy + cy * l->cell;
@@ -817,10 +862,10 @@ static void draw_items(int first, int last, int below, float scale, float sx0, f
                             if(x1 > q->cx1) x1 = q->cx1;
                             if(y1 > q->cy1) y1 = q->cy1;
                             if(x1 <= x0 || y1 <= y0) continue;
-                            if(a != cur_a || l->bank != cur_bank || mode != cur_mode)
+                            if(a != cur_a || l->bank != cur_bank || hi != cur_mode)
                             {
-                                pvr_prim(get_hdr(a, l->bank, mode), sizeof(pvr_poly_hdr_t));
-                                cur_a = a; cur_bank = l->bank; cur_mode = mode;
+                                pvr_prim(get_hdr(a, l->bank, hi), sizeof(pvr_poly_hdr_t));
+                                cur_a = a; cur_bank = l->bank; cur_mode = hi;
                             }
                             quad(sx0 + x0 * scale, sy0 + y0 * scale, sx0 + x1 * scale, sy0 + y1 * scale,
                                  (tu + x0 * tk) / ATLAS, (tv + y0 * tk) / ATLAS, (tu + x1 * tk) / ATLAS, (tv + y1 * tk) / ATLAS, col);

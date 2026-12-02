@@ -1003,7 +1003,7 @@ typedef struct
 #define SLOW_MAX 200
 static slow_t slow[SLOW_MAX];
 static int nslow = 0, slow_lost = 0;
-static unsigned long long st_sum_us = 0; static unsigned st_nsum = 0;
+static unsigned long long st_sum_us = 0, st_logic_us = 0, st_draw_us = 0; static unsigned st_nsum = 0;
 static unsigned st_frames, st_over, st_max_us, st_max_frame, st_nat, st_conv, st_conv_us, st_conv_kb, st_conv_max_us,
                 st_scr, st_fb_nomap, st_fb_fill8, st_fb_over, st_writes, st_wait_max, st_entries_max, st_late, st_late_us, st_soft;
 extern int compat_loads_n;
@@ -1068,7 +1068,8 @@ void dc_frame_dump(const char *why)
         for(a = 0; a < dc_facc_n; a++) { dc_facc[a].us = 0; dc_facc[a].n = 0; }
     }
     if(st_nsum) printf("== MEDIA %s: %u.%u ms por cuadro = %u.%u fps (%u cuadros)\n", why, (unsigned)(st_sum_us / st_nsum / 1000), (unsigned)(st_sum_us / st_nsum / 100 % 10), (unsigned)(1000000ULL * st_nsum / st_sum_us), (unsigned)(10000000ULL * st_nsum / st_sum_us % 10), st_nsum);
-    st_sum_us = 0; st_nsum = 0;
+    if(st_nsum) printf("   CPU medio por cuadro: logica %u.%u ms + dibujo %u.%u ms = %u.%u ms\n", (unsigned)(st_logic_us / st_nsum / 1000), (unsigned)(st_logic_us / st_nsum / 100 % 10), (unsigned)(st_draw_us / st_nsum / 1000), (unsigned)(st_draw_us / st_nsum / 100 % 10), (unsigned)((st_logic_us + st_draw_us) / st_nsum / 1000), (unsigned)((st_logic_us + st_draw_us) / st_nsum / 100 % 10));
+    st_sum_us = 0; st_logic_us = 0; st_draw_us = 0; st_nsum = 0;
     printf("== cuadros (%s): %u, por encima de 16.7 ms %u, maximo %u.%u ms (cuadro %u); ruta %s\n", why, st_frames, st_over,
            st_max_us / 1000, (st_max_us / 100) % 10, st_max_frame, nat_on == 1 ? "NATIVA" : "antigua");
     printf("   sprites nativos dibujados %u; a la ruta antigua: sin fotograma nativo %u, silueta PAL8 %u, sin banco libre %u\n",
@@ -1122,7 +1123,7 @@ void dc_frame_end(unsigned frame_us, unsigned logic_us, unsigned draw_us)
     last_loads_n = compat_loads_n;
     last_loads_ms = compat_loads_ms;
     st_frames++;
-    if(frame_us < 500000) { st_sum_us += frame_us; st_nsum++; }
+    if(frame_us < 500000) { st_sum_us += frame_us; st_logic_us += logic_us; st_draw_us += draw_us; st_nsum++; }
     if(frame_us > 17500) st_over++;
     if(frame_us > st_max_us) { st_max_us = frame_us; st_max_frame = frame_no; }
     st_nat += fc.nat; st_conv += fc.conv; st_conv_us += fc.conv_us; st_conv_kb += fc.conv_kb;
@@ -1597,7 +1598,7 @@ void dc_spr_emit_line(int x0, int y0, int x1, int y1, int z, int colour, void *d
 
 static void set_blend(pvr_poly_cxt_t *cxt, int mode)
 {
-    cxt->depth.comparison = PVR_DEPTHCMP_ALWAYS;
+    cxt->depth.comparison = PVR_DEPTHCMP_GREATER;     /* contra la profundidad de lo opaco/recortado de este cuadro */
     cxt->depth.write = PVR_DEPTHWRITE_DISABLE;
     cxt->gen.culling = PVR_CULLING_NONE;
     switch(mode)
@@ -1625,7 +1626,12 @@ static void set_blend(pvr_poly_cxt_t *cxt, int mode)
     }
 }
 
-void dc_spr_draw_all(float scale, float sx0, float sy0, float bright)
+/* Una pasada por lista del PVR (video.c las llama en orden OP, TR, PT). Cada orden tiene una profundidad creciente
+   segun el orden de pintado (el mismo que antes): lo opaco (baldosas sin huecos) va a OP y lo de huecos binarios
+   (sprites normales y baldosas con huecos) a PT, que no mezclan; lo translucido (mezclas) a TR comparando contra esa
+   profundidad (queda oculto donde hay algo opaco POSTERIOR y se ve sobre lo anterior). El PVR solo sombrea lo visible
+   de OP/PT, asi que el solape de capas deja de costar relleno. */
+void dc_spr_draw_list(int list, float scale, float sx0, float sy0, float bright)
 {
     int i, k;
     pvr_poly_cxt_t cxt;
@@ -1633,19 +1639,26 @@ void dc_spr_draw_all(float scale, float sx0, float sy0, float bright)
     pvr_vertex_t v;
     tex_entry *cur_t = (tex_entry *)1;
     int cur_mode = -1, cur_tex = -1, cur_bank = -2, cur_point = -1;
+    static int legacy = -1;     /* data/dclegacy.txt: dibujo antiguo (todo translucido, orden de envio, sin profundidad) */
+    if(legacy < 0) legacy = testpackfile("data/dclegacy.txt", packfile) >= 0;
+    if(legacy && list != PVR_LIST_TR_POLY) return;
     for(i = 0; i < ncmds; i++)
     {
         cmd_t *c = &cmds[i];
         unsigned a8, r, g, b;
         float f;
+        float z = legacy ? 1.0f : 0.01f + (float)i * 0.001f;
         if(c->type == C_LAYER)
         {
+            dc_layers_set_pass(legacy ? -1 : list, z);
             dc_layer_draw_item(c->layer, scale, sx0, sy0, bright);
+            dc_layers_set_pass(-1, 1.0f);
             cur_t = (tex_entry *)1; cur_mode = -1; cur_tex = -1;
-            fc.layers++;
+            if(list == PVR_LIST_OP_POLY || legacy) fc.layers++;
             continue;
         }
         if(c->textured && (!c->t || !c->t->used)) continue;
+        if(!legacy && list != PVR_LIST_TR_POLY) continue;     /* los sprites siguen en la lista translucida */
         fc.polys++;
         fc.area += (unsigned)(fabsf((c->x[1] - c->x[0]) * (c->y[2] - c->y[0])) * scale * scale);
         if(c->t != cur_t || c->mode != cur_mode || c->textured != cur_tex ||
@@ -1662,7 +1675,7 @@ void dc_spr_draw_all(float scale, float sx0, float sy0, float bright)
                     fm = PVR_TXRFMT_ARGB1555 | PVR_TXRFMT_VQ_ENABLE | PVR_TXRFMT_TWIDDLED;
                 else
                     fm = PVR_TXRFMT_ARGB1555 | PVR_TXRFMT_NONTWIDDLED;
-                pvr_poly_cxt_txr(&cxt, PVR_LIST_TR_POLY, fm, c->t->tw, c->t->th, c->t->tex,
+                pvr_poly_cxt_txr(&cxt, list, fm, c->t->tw, c->t->th, c->t->tex,
                                  c->point ? PVR_FILTER_NONE : PVR_FILTER_BILINEAR);
                 cxt.txr.env = PVR_TXRENV_MODULATEALPHA;
                 cxt.txr.uv_clamp = PVR_UVCLAMP_UV;
@@ -1671,7 +1684,17 @@ void dc_spr_draw_all(float scale, float sx0, float sy0, float bright)
             {
                 pvr_poly_cxt_col(&cxt, PVR_LIST_TR_POLY);
             }
-            set_blend(&cxt, c->mode);
+            if(list == PVR_LIST_PT_POLY)
+            {
+                cxt.depth.comparison = PVR_DEPTHCMP_GREATER;
+                cxt.depth.write = PVR_DEPTHWRITE_ENABLE;
+                cxt.gen.culling = PVR_CULLING_NONE;
+            }
+            else
+            {
+                set_blend(&cxt, c->mode);
+                if(legacy) cxt.depth.comparison = PVR_DEPTHCMP_ALWAYS;
+            }
             pvr_poly_compile(&hdr, &cxt);
             pvr_prim(&hdr, sizeof(hdr));
             cur_t = c->t; cur_mode = c->mode; cur_tex = c->textured; cur_bank = c->bank; cur_point = c->point;
@@ -1685,7 +1708,7 @@ void dc_spr_draw_all(float scale, float sx0, float sy0, float bright)
         if(!c->textured && c->mode <= 1) a8 = (c->mode == 1) ? 128 : 255;
         v.argb = (a8 << 24) | (r << 16) | (g << 8) | b;
         v.oargb = 0;
-        v.z = 1.0f;
+        v.z = z;
         for(k = 0; k < 4; k++)
         {
             v.flags = (k == 3) ? PVR_CMD_VERTEX_EOL : PVR_CMD_VERTEX;
