@@ -2262,6 +2262,18 @@ void execute_onmovea_script(entity *ent)
 {
     ScriptVariant tempvar;
     Script *cs = ent->scripts->onmovea_script;
+#ifdef DC
+    /* astrck (lluvia de rocas de st7h, ~26 a la vez, 60 us por tick cada una): rocka2.c solo actua si la roca cae a mas de
+       2,75 (limita la velocidad) o si esta en FOLLOW5 cerca del suelo. El resto de ticks es un no-op exacto. */
+    if(ent->modeldata.name[0] == 'a' && !strcmp(ent->modeldata.name, "astrck"))
+    {
+        int f5 = (animfollows && max_follows >= 5) ? animfollows[4] : -1;
+        if(!(ent->velocity.y < -2.75f) && !(ent->position.y - ent->base < 48 && ent->position.y > 70 && ent->animnum == f5))
+        {
+            return;
+        }
+    }
+#endif
     if(Script_IsInitialized(cs))
     {
         ScriptVariant_Init(&tempvar);
@@ -2574,6 +2586,27 @@ void execute_updateentity_script(entity *ent)
     {
         entity *p1 = player[0].ent;
         if(!p1 || !p1->exists || fabs((double)ent->position.x - (double)p1->position.x) > 48.0)
+        {
+            return;
+        }
+    }
+    /* lader (escaleras; 8 a la vez en st7, 166 us por tick cada una): las tres ramas de lader.c exigen que el jugador 1 este a
+       8 px o menos en x de la escalera (y vivo). Mas lejos, o sin jugador, no hace nada. */
+    if(ent->modeldata.name[0] == 'l' && !strcmp(ent->modeldata.name, "lader"))
+    {
+        entity *p1 = player[0].ent;
+        if(!p1 || !p1->exists || fabs((double)ent->position.x - (double)p1->position.x) > 9.5)
+        {
+            return;
+        }
+    }
+    /* aramer (arpias): dodge.c solo actua si la arpia esta en ATTACK1 o ATTACK5, o si el jugador 1 esta en JUMPATTACK
+       (la primera condicion, hscn < 360, nunca se cumple: hscn = 480). El resto de ticks es un no-op exacto. */
+    if(ent->modeldata.name[0] == 'a' && !strcmp(ent->modeldata.name, "aramer"))
+    {
+        entity *p1 = player[0].ent;
+        int a5 = (animattacks && max_attacks >= 5) ? animattacks[4] : -1;
+        if(ent->animnum != ANI_ATTACK1 && ent->animnum != a5 && !(p1 && p1->exists && p1->animnum == ANI_JUMPATTACK))
         {
             return;
         }
@@ -8157,6 +8190,22 @@ static s_model *load_cached_model_real(char *name, char *owner, char unload)
             case CMD_MODEL_LOAD:
                 value = GET_ARG(1);
                 tempmodel = findmodel(value);
+#ifdef DC
+                {
+                    /* con poca RAM libre no se arrastran los "load" de dentro de un modelo: se cargaran bajo demanda cuando
+                       aparezcan (compat_model_ondemand). El jefe final (azazB1) arrastraba arab2, aramer, aramera... hasta
+                       13 MB de monton y el motor se paraba al cargar st7boss. */
+                    extern long compat_free_ram_pub(void);
+                    extern long compat_model_cost_name(const char *name);
+                    long need = compat_model_cost_name(value) + 500L * 1024L;
+                    if(need < 1000L * 1024L) need = 1000L * 1024L;
+                    if(!tempmodel && level && compat_free_ram_pub() < need)
+                    {
+                        printf("[carga] '%s' (pedido por %s) se deja para cuando haga falta: quedan %ld KB\n", value, name, compat_free_ram_pub() / 1024);
+                        break;
+                    }
+                }
+#endif
                 if(!tempmodel)
                 {
                     load_cached_model(value, name, GET_INT_ARG(2));
@@ -13103,6 +13152,11 @@ static int compat_defer_models(void)
    unico corte que libera lo que ya no sale y precarga el tramo siguiente. */
 static int compat_seg_next = 0;
 
+static long compat_free_ram(void);
+long compat_free_ram_pub(void)
+{
+    return compat_free_ram();
+}
 /* mayor bloque que se puede reservar ahora mismo (hueco libre o lo que aun puede crecer el monton) */
 long compat_largest_free(void)
 {
@@ -13177,6 +13231,34 @@ static long compat_reserve_bytes(void)
     }
     return r;
 }
+/* RAM de paso (bytes) que hace falta para cargar el modelo idx: 200 KB + 4 KB por cada @cmd de su .txt (medido: arab2,
+   429 @cmd, carga con 1,9 MB libres). Se calcula una vez por modelo. */
+long compat_model_cost(int idx)
+{
+    static unsigned short kb[1024];
+    char *buf = NULL, *q;
+    size_t size = 0;
+    int n = 0;
+    if(idx < 0 || idx >= 1024 || idx >= models_cached) return 200L * 1024L;
+    if(!kb[idx])
+    {
+        if(model_cache[idx].path && buffer_pakfile(model_cache[idx].path, &buf, &size) == 1 && buf)
+        {
+            for(q = buf; (q = strstr(q, "@cmd")) != NULL; q += 4) n++;
+            free(buf);
+        }
+        kb[idx] = (unsigned short)(200 + n * 4);
+    }
+    return (long)kb[idx] * 1024L;
+}
+long compat_model_cost_name(const char *name)
+{
+    int i;
+    for(i = 0; i < models_cached; i++)
+        if(model_cache[i].name && !stricmp(model_cache[i].name, name)) return compat_model_cost(i);
+    return 200L * 1024L;
+}
+
 static int compat_preload_from(int from, int *nloaded)
 {
     long reserve = getenv("COMPAT_RESERVE_KB") ? atol(getenv("COMPAT_RESERVE_KB")) * 1024L : compat_reserve_bytes();
@@ -13188,6 +13270,9 @@ static int compat_preload_from(int from, int *nloaded)
             idx = compat_spawn_model(i, k);
             if(idx < 0 || model_cache[idx].model) continue;
             if(compat_free_ram() < reserve) return i;
+            /* los modelos con cientos de @cmd (jefes: franky, trogl, arab2...) necesitan 1-2 MB de paso al compilar: no se
+               precargan si no caben con holgura (st1h se quedaba sin memoria cargando a franky con 1 MB libre) */
+            if(compat_free_ram() < compat_model_cost(idx) + 500L * 1024L) return i;
             if(compat_in_levelload)
             {
                 update_loading(&loadingbg[1], i, level->numspawns);    /* la barra avanza */
@@ -13387,6 +13472,7 @@ static void compat_stream_step(void)
         if(idx < 0) compat_seg_next = i + 1;                /* todo lo de este spawn ya esta: el tramo crece */
     }
     if(idx < 0) return;
+    if(reserve < compat_model_cost(idx) + 500L * 1024L) reserve = compat_model_cost(idx) + 500L * 1024L;   /* jefes: mas holgura */
     if(compat_free_ram() < reserve)
     {
         compat_gc_skip = 1;

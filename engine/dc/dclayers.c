@@ -617,27 +617,31 @@ unsigned dc_layers_culled = 0;
 static int item_covers(const dc_qitem *q)
 {
     const dc_layer *l = q->l;
-    int x, y;
+    int x, y, n = 0, k;
+    short col[80];      /* columna de baldosa de cada muestra en x (las divisiones se hacen una vez por columna y por fila:
+                           la division entera del SH4 es por software y 2000 por capa y cuadro costaban ~1 ms) */
     if(q->xspan <= 0 || q->yspan <= 0 || l->cell <= 0) return 0;
+    /* descarte rapido: el rectangulo total de la capa tiene que contener el viewport */
+    if(q->x > q->cx0 || q->y > q->cy0) return 0;
+    for(x = q->cx0; x < q->cx1 && n < 80; x += 16)
+    {
+        int i = (x - q->x) / q->xspan, lx;
+        if(i >= q->xrep) return 0;
+        lx = x - (q->x + i * q->xspan);
+        if(lx >= l->width) return 0;
+        col[n++] = (short)(lx / l->cell);
+    }
     for(y = q->cy0; y < q->cy1; y += 16)
     {
-        int j, oy, ly;
-        if(y < q->y) return 0;
-        j = (y - q->y) / q->yspan;
+        int j = (y - q->y) / q->yspan, ly;
+        const short *row;
         if(j >= q->yrep) return 0;
-        oy = q->y + j * q->yspan;
-        ly = y - oy;
+        ly = y - (q->y + j * q->yspan);
         if(ly >= l->height) return 0;
-        for(x = q->cx0; x < q->cx1; x += 16)
+        row = &l->cells[(ly / l->cell) * l->cols];
+        for(k = 0; k < n; k++)
         {
-            int i, ox, lx, id;
-            if(x < q->x) return 0;
-            i = (x - q->x) / q->xspan;
-            if(i >= q->xrep) return 0;
-            ox = q->x + i * q->xspan;
-            lx = x - ox;
-            if(lx >= l->width) return 0;
-            id = l->cells[(ly / l->cell) * l->cols + (lx / l->cell)];
+            int id = row[col[k]];
             if(id < 0 || !tile_op[id]) return 0;
         }
     }
