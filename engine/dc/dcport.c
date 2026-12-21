@@ -53,3 +53,54 @@ int main(int argc, char** argv)
 }
 
 /////////////////////////////////////////////////////////////////////////////
+
+
+/* diagnostico de memoria: avisa de los malloc/calloc que fallan (con su tamano y quien llama no se sabe, pero el tamano
+   suele bastar) */
+extern void *__real_malloc(size_t n);
+extern void *__real_calloc(size_t a, size_t b);
+void *__wrap_malloc(size_t n)
+{
+    void *p = __real_malloc(n);
+    if(!p && n) printf("[memoria] malloc(%u) FALLA\n", (unsigned)n);
+    return p;
+}
+void *__wrap_calloc(size_t a, size_t b)
+{
+    void *p = __real_calloc(a, b);
+    if(!p && a && b) printf("[memoria] calloc(%u x %u) FALLA\n", (unsigned)a, (unsigned)b);
+    return p;
+}
+
+
+/* vigilante de cuelgues: si el bucle del juego no avanza en 3 s, imprime donde esta parado el hilo principal
+   (pc, pr, estado y direcciones de codigo de la pila) para resolverlo con sh-elf-addr2line */
+#include <kos/thread.h>
+volatile unsigned dc_hb = 0;
+static kthread_t *wd_main = NULL;
+static void *wd_thread(void *arg)
+{
+    unsigned last = dc_hb;
+    int stuck = 0;
+    (void)arg;
+    for(;;)
+    {
+        thd_sleep(1000);
+        if(dc_hb != last) { last = dc_hb; stuck = 0; continue; }
+        if(++stuck == 3 && wd_main)
+        {
+            unsigned *sp = (unsigned *)wd_main->context.r[15];
+            int i, n = 0;
+            printf("[cuelgue] el juego no avanza: pc=%08x pr=%08x sp=%08x estado=%d wait_msg=%s\n", (unsigned)wd_main->context.pc,
+                   (unsigned)wd_main->context.pr, (unsigned)sp, (int)wd_main->state, wd_main->wait_msg ? wd_main->wait_msg : "-");
+            for(i = 0; i < 400 && n < 40 && (unsigned)(sp + i) < 0x8d000000u; i++)
+                if(sp[i] >= 0x8c010000u && sp[i] < 0x8c900000u && !(sp[i] & 1)) { printf("[cuelgue]   pila+%d: %08x\n", i * 4, sp[i]); n++; }
+        }
+    }
+    return NULL;
+}
+void dc_watchdog_start(void)
+{
+    wd_main = thd_get_current();
+    thd_create(1, wd_thread, NULL);
+}

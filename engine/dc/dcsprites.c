@@ -708,13 +708,13 @@ static int nat_streq(const char *a, const char *b)
     return *a == *b;
 }
 
+static char nat_cur[96] = "data/dcspr_st1.bin";    /* paquete de sprites nativos residente (data/dcspr.bin = copia del de st1) */
+static void nat_load(const char *packname);
+
 static void nat_init(void)
 {
     char m[8] = {0};
-    unsigned char hdr[24];
-    int h, i, n;
-    uint64 t0;
-    unsigned char *buf;
+    int h;
     if(nat_on >= 0) return;
     nat_on = 0;
     h = openpackfile("data/dcnative.txt", packfile);
@@ -724,8 +724,18 @@ static void nat_init(void)
     printf("[nativo] data/dcnative.txt = %c\n", m[0]);
     if(m[0] < '1' || m[0] > '3') return;
     nat_test = m[0] - '1';      /* pruebas: 1 = PAL8 por la ruta antigua, 2 = mitad por la ruta antigua */
+    nat_load("data/dcspr.bin");
+}
+
+static void nat_load(const char *packname)
+{
+    unsigned char hdr[24];
+    int h, i, n;
+    uint64 t0;
+    unsigned char *buf;
+    nat_on = 0;
     t0 = timer_us_gettime64();
-    h = openpackfile("data/dcspr.bin", packfile);
+    h = openpackfile(packname, packfile);
     if(h < 0) return;
     if(readpackfile(h, hdr, 24) != 24 || memcmp(hdr, "DCSP", 4)) { closepackfile(h); return; }
     nat_npages = hdr[8] | hdr[9] << 8;
@@ -792,6 +802,84 @@ static void nat_init(void)
                  NAT_SMAP * sizeof(nat_smap_t) + nat_npages * sizeof(tex_entry)) / 1024);
 }
 
+/* Paquete de sprites por nivel: al cargar un nivel, si el pak trae data/dcspr_<nivel>.bin se sustituye el paquete
+   residente (se libera la VRAM del anterior y se sube el nuevo). Los sprites que siguen vivos (jugadores, etc.)
+   se vuelven a enlazar por nombre al fotograma equivalente del paquete nuevo; los que no estan en el nuevo
+   pierden la textura nativa y caen en la ruta antigua (se descodifican entonces, mas lento pero correcto). */
+int dc_nat_find(const char *filename);
+void dc_nat_switch(const char *levelfile)
+{
+    char name[96], base[48];
+    const char *p, *q;
+    int i, n = 0, kept = 0, lost = 0;
+    nat_page_t *o_pages;
+    nat_group_t *o_groups;
+    nat_frame_t *o_frames;
+    char *o_names;
+    tex_entry *o_te;
+    short *o_hash;
+    nat_smap_t *o_smap;
+    s_sprite **o_real;
+    int o_npages, o_nframes;
+    uint64 t0;
+
+    if(!levelfile) return;
+    nat_init();
+    if(nat_on != 1) return;
+    p = strrchr(levelfile, '/');
+    q = strrchr(levelfile, '\\');
+    if(q > p) p = q;
+    p = p ? p + 1 : levelfile;
+    for(; *p && *p != '.' && n < 47; p++, n++) base[n] = (*p >= 'A' && *p <= 'Z') ? *p + 32 : *p;
+    base[n] = 0;
+    snprintf(name, sizeof(name), "data/dcspr_%s.bin", base);
+    if(!strcmp(name, nat_cur)) return;
+    if(testpackfile(name, packfile) < 0) return;      /* sin paquete propio: se queda el actual */
+    t0 = timer_us_gettime64();
+    printf("[nativo] cambio de paquete: %s -> %s\n", nat_cur, name);
+    pvr_wait_render_done();
+    o_pages = nat_pages; o_groups = nat_groups; o_frames = nat_frames; o_names = nat_names; o_te = nat_te;
+    o_hash = nat_hash; o_smap = nat_smap; o_real = nat_real; o_npages = nat_npages; o_nframes = nat_nframes;
+    for(i = 0; i < o_npages; i++)
+        if(o_te[i].tex) pvr_mem_free(o_te[i].tex);
+    nat_pages = NULL; nat_groups = NULL; nat_frames = NULL; nat_names = NULL; nat_te = NULL;
+    nat_hash = NULL; nat_smap = NULL; nat_real = NULL; nat_vram = 0;
+    nat_load(name);
+    if(nat_on == 1)
+    {
+        strncpy(nat_cur, name, sizeof(nat_cur) - 1);
+        nat_cur[sizeof(nat_cur) - 1] = 0;
+        for(i = 0; i < NAT_SMAP; i++)
+        {
+            nat_smap_t *e = &o_smap[i];
+            int f;
+            if(!e->s) continue;
+            f = dc_nat_find(o_names + o_frames[e->f].name);
+            if(f >= 0 && nat_frames[f].clipl == o_frames[e->f].clipl && nat_frames[f].clipt == o_frames[e->f].clipt &&
+               nat_frames[f].fw == o_frames[e->f].fw && nat_frames[f].fh == o_frames[e->f].fh)
+            {
+                unsigned k;
+                for(k = ((unsigned)(size_t)e->s * 2654435761u >> 11) & (NAT_SMAP - 1); nat_smap[k].s; k = (k + 1) & (NAT_SMAP - 1));
+                nat_smap[k] = *e;
+                nat_smap[k].f = f;
+                kept++;
+            }
+            else lost++;
+        }
+    }
+    else
+    {
+        printf("[nativo] el paquete nuevo no se pudo cargar: ruta antigua\n");
+    }
+    free(o_pages); free(o_groups); free(o_frames); free(o_names); free(o_te); free(o_hash); free(o_smap);
+    if(o_real)
+    {
+        for(i = 0; i < o_nframes; i++) if(o_real[i]) { /* copias descodificadas: las sigue usando el sprite que las pidio */ }
+        free(o_real);
+    }
+    printf("[nativo] enlaces conservados %d, perdidos %d, cambio en %u ms\n", kept, lost, (unsigned)((timer_us_gettime64() - t0) / 1000));
+}
+
 /* fotograma nativo por nombre de imagen (-1 si no hay) y su geometria */
 int dc_nat_find(const char *filename)
 {
@@ -800,6 +888,20 @@ int dc_nat_find(const char *filename)
     if(nat_on != 1 || !filename) return -1;
     for(k = nat_strhash(filename) & NAT_HMASK; nat_hash[k] >= 0; k = (k + 1) & NAT_HMASK)
         if(nat_streq(filename, nat_names + nat_frames[nat_hash[k]].name)) return nat_hash[k];
+    {
+        /* el mod cita muchos fotogramas SIN extension ("frame data/chars/fire/fp1"); el paquete los guarda con ".png" */
+        const char *sl = strrchr(filename, '/'), *bs = strrchr(filename, '\\');
+        const char *base = sl > bs ? sl : bs;
+        size_t n = strlen(filename);
+        if(n < 120 && !strchr(base ? base : filename, '.'))
+        {
+            char tmp[128];
+            memcpy(tmp, filename, n);
+            memcpy(tmp + n, ".png", 5);
+            for(k = nat_strhash(tmp) & NAT_HMASK; nat_hash[k] >= 0; k = (k + 1) & NAT_HMASK)
+                if(nat_streq(tmp, nat_names + nat_frames[nat_hash[k]].name)) return nat_hash[k];
+        }
+    }
     return -1;
 }
 void dc_nat_geom(int f, int *fw, int *fh, int *clipl, int *clipt)
@@ -816,7 +918,13 @@ void dc_nat_attach(const char *filename, s_sprite *s, int clipl, int clipt, int 
     nat_init();
     if(nat_on != 1 || !s || s->width <= 0) return;
     f = dc_nat_find(filename);
-    if(f < 0) { nat_unknown++; return; }
+    if(f < 0)
+    {
+        extern int dc_profile;
+        nat_unknown++;
+        if(dc_profile) printf("[sin nativo] %s %dx%d\n", filename, s->width, s->height);
+        return;
+    }
     if(stub) nat_stubs++;
     {
         nat_frame_t *fr = &nat_frames[f];
@@ -1206,6 +1314,11 @@ static tex_entry *screen_texture(s_screen *sc, int transbg)
     e = find_entry(sc, NULL, sig, &slot);
     if(e) { e->last = frame_no; return e; }
     fc.scr_conv++;
+    {
+        extern int dc_profile;
+        static int nprint = 0;
+        if(dc_profile && nprint < 60) { nprint++; printf("[pantalla] cuadro %u convierte pantalla %dx%d fmt %d transbg %d slot libre %d\n", frame_no, w, h, sc->pixelformat, transbg, slot); }
+    }
     if(slot < 0) { evict_one(); find_entry(sc, NULL, sig, &slot); if(slot < 0) return NULL; }
     tw = pow2(w); th = pow2(h);
     if(tw < 16) tw = 16;
@@ -1546,6 +1659,49 @@ void dc_spr_emit_screen(int x, int y, int z, int sortid, void *screen, void *dra
        todas las capas del nivel van por debajo */
     flush_layers(z, pause ? 1 : 0);
     if(!sc || ncmds >= MAX_CMDS) return;
+    if(flag && (dm->water.watermode == 1 || dm->water.watermode == 2) && dm->scalex == 256 && dm->scaley == 256 && !dm->rotate &&
+       dm->water.wavelength > 0 && dm->water.amplitude > 0)
+    {
+        /* agua nativa: el motor copia el fondo linea a linea desplazada en x segun un seno (gfx_draw_water). En vez de la
+           copia por software (y el volcado de toda la pantalla al PVR cada cuadro) se emiten tiras de 2 lineas de la textura,
+           cada una con su desplazamiento. */
+        tex_entry *tw = screen_texture(sc, dm->transbg);
+        if(tw)
+        {
+            extern float _sinfactors[256];
+            int amp = dm->water.amplitude, time = dm->water.wavetime, rx = dm->xrepeat > 0 ? dm->xrepeat : 0, ry = dm->yrepeat > 0 ? dm->yrepeat : 0;
+            int s0 = time % 256, u, ii, jj, r, h = sc->height, w = sc->width;
+            float wl = 256.0f / dm->water.wavelength;
+            if(s0 < 0) s0 += 256;
+            u = dm->water.watermode == 1 ? (int)(_sinfactors[s0] * amp + 0.5f) : amp;
+            for(jj = 0; jj < ry; jj++)
+                for(ii = 0; ii < rx; ii++)
+                {
+                    int dx = x + ii * dm->xspan, dy = y + jj * dm->yspan;
+                    for(r = 0; r < h; r += 2)
+                    {
+                        int hh = h - r < 2 ? h - r : 2, idx, sh;
+                        cmd_t *c;
+                        if(ncmds >= MAX_CMDS - 8) return;
+                        if(dy + r + hh <= 0 || dy + r >= clip_h) continue;
+                        idx = (int)(s0 + r * wl) % 256;
+                        sh = (int)(_sinfactors[idx] * amp + 0.5f) - u;
+                        c = &cmds[ncmds];
+                        c->type = C_QUAD; c->textured = 1; c->t = tw; c->bank = -1; c->point = 0;
+                        c->x[0] = c->x[2] = (float)(dx + sh); c->x[1] = c->x[3] = (float)(dx + sh + w);
+                        c->y[0] = c->y[1] = (float)(dy + r); c->y[2] = c->y[3] = (float)(dy + r + hh);
+                        c->u[0] = c->u[2] = 0; c->u[1] = c->u[3] = (float)w / tw->tw;
+                        c->v[0] = c->v[1] = (float)r / tw->th; c->v[2] = c->v[3] = (float)(r + hh) / tw->th;
+                        if(!clip_axis(c, 0, 0, clip_w, clip_h)) continue;
+                        c->mode = blend_of(dm->alpha);
+                        if(c->mode == 5) c->mode = 1;
+                        c->col = 0xFFFFFF;
+                        ncmds++;
+                    }
+                }
+            return;
+        }
+    }
     if(flag && (dm->water.watermode || dm->scalex != 256 || dm->scaley != 256 || dm->rotate ||
                 dm->xrepeat > 1 || dm->yrepeat > 1))
     {

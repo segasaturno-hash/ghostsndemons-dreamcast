@@ -1490,7 +1490,6 @@ void gfx_draw_water(s_screen *dest, gfx_entry *src, int x, int y, int centerx, i
     wavelength = 256 / drawmethod->water.wavelength;
     s += sy * wavelength;
 
-    printf("drawing water ... \n");
 
     // Copy data
     do

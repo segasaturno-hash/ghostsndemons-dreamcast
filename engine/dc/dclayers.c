@@ -52,7 +52,12 @@ typedef struct
     dc_layer *l;
     int x, y, z, xrep, yrep, xspan, yspan, alpha, neon;
     int cx0, cy0, cx1, cy1;     /* recorte (viewport) en coordenadas de juego */
+    int wmode, wamp, wtime;     /* agua (watermode 1/2): amplitud, tiempo de onda; 0 = sin agua */
+    float wlen;                 /* paso del seno por linea (256 / longitud de onda) */
+    int culled;                 /* tapada del todo por una capa opaca mas cercana: no se dibuja */
 } dc_qitem;
+int dc_lw_mode = 0, dc_lw_amp = 0, dc_lw_time = 0;     /* los pone el motor justo antes de dc_layer_queue */
+float dc_lw_wavelength = 0;
 
 static dc_layer *layers = NULL;
 static int nlayers = 0;
@@ -606,6 +611,39 @@ int dc_layers_queued(void)
     return nqueue;
 }
 
+static int blend_mode(int alpha);
+/* la capa q (con todas sus repeticiones) cubre todo su viewport con baldosas sin ningun texel transparente? (muestras cada 16 px) */
+unsigned dc_layers_culled = 0;
+static int item_covers(const dc_qitem *q)
+{
+    const dc_layer *l = q->l;
+    int x, y;
+    if(q->xspan <= 0 || q->yspan <= 0 || l->cell <= 0) return 0;
+    for(y = q->cy0; y < q->cy1; y += 16)
+    {
+        int j, oy, ly;
+        if(y < q->y) return 0;
+        j = (y - q->y) / q->yspan;
+        if(j >= q->yrep) return 0;
+        oy = q->y + j * q->yspan;
+        ly = y - oy;
+        if(ly >= l->height) return 0;
+        for(x = q->cx0; x < q->cx1; x += 16)
+        {
+            int i, ox, lx, id;
+            if(x < q->x) return 0;
+            i = (x - q->x) / q->xspan;
+            if(i >= q->xrep) return 0;
+            ox = q->x + i * q->xspan;
+            lx = x - ox;
+            if(lx >= l->width) return 0;
+            id = l->cells[(ly / l->cell) * l->cols + (lx / l->cell)];
+            if(id < 0 || !tile_op[id]) return 0;
+        }
+    }
+    return 1;
+}
+
 void dc_layer_queue(void *handle, int x, int y, int z, int xrep, int yrep, int xspan, int yspan,
                     int alpha, int neon, int vpx, int vpy, int vpw, int vph)
 {
@@ -620,6 +658,18 @@ void dc_layer_queue(void *handle, int x, int y, int z, int xrep, int yrep, int x
     q->alpha = alpha;
     q->neon = neon;
     q->cx0 = vpx; q->cy0 = vpy; q->cx1 = vpx + vpw; q->cy1 = vpy + vph;
+    q->wmode = dc_lw_mode; q->wamp = dc_lw_amp; q->wtime = dc_lw_time;
+    q->wlen = dc_lw_wavelength > 0 ? 256.0f / dc_lw_wavelength : 0;
+    if(!q->wamp || q->wlen <= 0) q->wmode = 0;
+    q->culled = 0;
+    /* una capa normal y opaca que tapa toda la pantalla deja sin ver las anteriores (mismo z o mas atras): no se dibujan.
+       Menos relleno (st4a tiene 5-6 capas a pantalla completa) */
+    if(!q->wmode && blend_mode(alpha) == 0 && item_covers(q))
+    {
+        int k;
+        for(k = 0; k < nqueue - 1; k++)
+            if(queue[k].z <= q->z && !queue[k].culled) { queue[k].culled = 1; dc_layers_culled++; }
+    }
 }
 
 void dc_fill_screen_key(void *vscreen)
@@ -681,7 +731,11 @@ static int blend_mode(int alpha)
     case 1: return 2;           /* screen */
     case 2: return 3;           /* multiply */
     case 5: return 2;           /* dodge ~ aditivo */
-    default: return 1;          /* overlay, hardlight, half */
+    case 3:
+    case 4:
+    case 6: return 1;           /* overlay, hardlight, half */
+    default: return 0;          /* 0 y negativos (-1 = sin mezcla: lo que traen los paneles): normal. Antes caia en "mitad"
+                                   y TODOS los paneles se dibujaban al 50 % de opacidad */
     }
 }
 
@@ -811,6 +865,7 @@ static void draw_items(int first, int last, int below, float scale, float sx0, f
         dc_layer *l = q->l;
         int mode, a8, c8;
         uint32 col;
+        if(q->culled) continue;
         if(below >= 0 && is_below(q->z) != below) continue;
         {
             /* depuracion: data/dclayn.txt = N: no se dibujan las N primeras capas de la cola; se lista la cola una vez */
@@ -920,6 +975,27 @@ static void draw_items(int first, int last, int below, float scale, float sx0, f
                             {
                                 pvr_prim(get_hdr(a, l->bank, hi), sizeof(pvr_poly_hdr_t));
                                 cur_a = a; cur_bank = l->bank; cur_mode = hi;
+                            }
+                            if(q->wmode)
+                            {
+                                /* agua: gfx_draw_water desplaza cada linea de la capa en x segun un seno. Se dibuja la baldosa en
+                                   tiras de 'strip' lineas, cada una con el desplazamiento de su primera linea */
+                                extern float _sinfactors[256];
+                                float wavel = 256.0f / q->wlen;     /* lineas por ciclo */
+                                /* tiras anchas: cada tira es un quad por baldosa (st3b llegaba a 2900 quads/cuadro y 12 ms de envio al PVR);
+                                   con amplitudes de 1-2 px el escalon entre tiras apenas se nota */
+                                int strip = wavel >= 64.0f ? 16 : 8;
+                                int s0 = q->wtime % 256, u, yy;
+                                if(s0 < 0) s0 += 256;
+                                u = q->wmode == 1 ? (int)(_sinfactors[s0] * q->wamp + 0.5f) : q->wamp;
+                                for(yy = (int)y0; yy < (int)y1; yy += strip)
+                                {
+                                    int ye = yy + strip < (int)y1 ? yy + strip : (int)y1, r = yy - oy, sh;
+                                    sh = (int)(_sinfactors[(int)(s0 + r * q->wlen) % 256] * q->wamp + 0.5f) - u;
+                                    quad(sx0 + (x0 + sh) * scale, sy0 + yy * scale, sx0 + (x1 + sh) * scale, sy0 + ye * scale,
+                                         (tu + x0 * tk) / ATLAS, (tv + yy * tk) / ATLAS, (tu + x1 * tk) / ATLAS, (tv + ye * tk) / ATLAS, col);
+                                }
+                                continue;
                             }
                             quad(sx0 + x0 * scale, sy0 + y0 * scale, sx0 + x1 * scale, sy0 + y1 * scale,
                                  (tu + x0 * tk) / ATLAS, (tv + y0 * tk) / ATLAS, (tu + x1 * tk) / ATLAS, (tv + y1 * tk) / ATLAS, col);

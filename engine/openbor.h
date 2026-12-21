@@ -1903,6 +1903,7 @@ typedef struct entity
     float dc_lx, dc_lz;         /* compat DC: posicion en la ultima comprobacion de suelo (adjust_base) */
     unsigned dc_lt;             /* y cuando (time); 0 = nunca */
     unsigned char dc_in_ans, dc_pend_ans;   /* compat DC: script de animacion en curso / pedido de nuevo mientras corria */
+    unsigned char dc_kind;                  /* compat DC: clase para los atajos de rendimiento (0 = sin calcular; ver dc_kind_of) */
 } entity;
 
 
