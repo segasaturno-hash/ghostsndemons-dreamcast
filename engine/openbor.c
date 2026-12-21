@@ -8199,6 +8199,15 @@ static s_model *load_cached_model_real(char *name, char *owner, char unload)
                     extern long compat_model_cost_name(const char *name);
                     long need = compat_model_cost_name(value) + 500L * 1024L;
                     if(need < 1000L * 1024L) need = 1000L * 1024L;
+                    /* Arthur arrastra en el arranque 'dream' (el sueno al quedarse quieto, 520 KB) y 'abbys' (el abismo
+                       de st7, con efreetpl y platv: 850 KB). Quedaban residentes todo el juego (1,4 MB) y al jefe final,
+                       tras jugar las fases anteriores, ya no le cabia 'aramera'. Se cargan cuando aparecen y se van al
+                       acabar el nivel. */
+                    if(!tempmodel && !level && (!stricmp(value, "dream") || !stricmp(value, "abbys")))
+                    {
+                        printf("[carga] '%s' (pedido por %s) no queda residente: se cargara cuando aparezca\n", value, name);
+                        break;
+                    }
                     if(!tempmodel && level && compat_free_ram_pub() < need)
                     {
                         printf("[carga] '%s' (pedido por %s) se deja para cuando haga falta: quedan %ld KB\n", value, name, compat_free_ram_pub() / 1024);
@@ -13076,6 +13085,21 @@ void unload_level()
         compat_gc_imports = 0;
         printf("Done.\n");
         getRamStatus(BYTES);
+#ifdef DC
+        {
+            /* resumen de lo que queda residente tras descargar el nivel (para ver que se acumula entre fases) */
+            extern int ImportCache_Count(void);
+            struct mallinfo mi = mallinfo();
+            int c, nm = 0;
+            for(c = 0; c < models_cached; c++) if(model_cache[c].model) nm++;
+            printf("[mem] tras descargar: en uso %d KB, libre dentro %d KB, pedido %d KB | modelos %d, sprites %d (%ld KB RLE), scripts compartidos %d, imports %d\n",
+                   (int)(mi.uordblks / 1024), (int)(mi.fordblks / 1024), (int)(mi.arena / 1024), nm, sprites_loaded, (long)(compat_sprite_bytes / 1024),
+                   compat_nshared, ImportCache_Count());
+            printf("[mem] modelos residentes:");
+            for(c = 0; c < models_cached; c++) if(model_cache[c].model) printf(" %s", model_cache[c].name);
+            printf("\n");
+        }
+#endif
 
 
     }
@@ -15729,6 +15753,13 @@ entity *alloc_ent()
 }
 
 
+/* DC: las entidades se reservan de 50 en 50 (cada una ocupa ~5,6 KB; 150 de golpe eran 840 KB fijos aunque la fase
+   use 30). Las que falten se piden en plena fase y se devuelven al acabarla. MAX_ENTS no cambia para los scripts. */
+#ifdef DC
+#define COMPAT_ENT_CHUNK 50
+#else
+#define COMPAT_ENT_CHUNK MAX_ENTS
+#endif
 int alloc_ents()
 {
     int i;
@@ -15738,12 +15769,12 @@ int alloc_ents()
         return 0;
     }
 
-    ent_list_size += MAX_ENTS;
+    ent_list_size += COMPAT_ENT_CHUNK;
 
     ent_list = realloc(ent_list, sizeof(*ent_list) * ent_list_size);
     ent_stack = realloc(ent_stack, sizeof(*ent_list) * ent_list_size);
 
-    for(i = ent_list_size - MAX_ENTS; i < ent_list_size; i++)
+    for(i = ent_list_size - COMPAT_ENT_CHUNK; i < ent_list_size; i++)
     {
         ent_list[i] = alloc_ent();
         ent_list[i]->sortid = i * 100;
@@ -17232,7 +17263,7 @@ void kill_all()
     textbox = smartbomber = NULL;
     time = 0;
     ent_count = ent_max = ent_stack_size = 0;
-    if(ent_list_size > MAX_ENTS) //shrinking...
+    if(ent_list_size > COMPAT_ENT_CHUNK) //shrinking...
     {
         free_ents();
         alloc_ents(); //this shouldn't return 0, because the list shrinks...
@@ -30360,6 +30391,25 @@ void inputrefresh()
                 pl->keys = h;
                 pl->newkeys = h & ~mv_prev;
                 mv_prev = h;
+                }
+            }
+            {
+                /* SOLO pruebas (data/dcmenu.txt): fuera de las fases pulsa START y ATAQUE por turnos para cruzar
+                   titulo, menus, escenas y creditos sin mando (prueba del arranque normal y de los finales) */
+                static int mn_on = -1;
+                static unsigned mn_c = 0;
+                if(mn_on < 0)
+                {
+                    char *buf = NULL;
+                    size_t size = 0;
+                    mn_on = (buffer_pakfile("data/dcmenu.txt", &buf, &size) == 1);
+                    if(buf) free(buf);
+                }
+                if(mn_on && p == 0 && !pl->ent)
+                {
+                    mn_c++;
+                    if((mn_c % 120) == 60) { pl->keys |= FLAG_START; pl->newkeys |= FLAG_START; }
+                    if((mn_c % 120) == 0) { pl->keys |= FLAG_ATTACK; pl->newkeys |= FLAG_ATTACK; }
                 }
             }
         }
