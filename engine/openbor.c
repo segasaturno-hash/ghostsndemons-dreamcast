@@ -30136,7 +30136,15 @@ void draw_scrolled_bg()
         width = screenmethod.xspan = layer->size.x + layer->spacing.x;
         height = screenmethod.yspan = layer->size.y + layer->spacing.z;
 
+#ifdef DC
+        /* compat-2397: el desplazamiento automatico (bgspeed) da la vuelta cada 'width', como en el motor del juego
+           original: "- (int)(bgtravelled * (1 - xratio) * bgspeedratio) % width". En 4111 no la da y las capas de los
+           finales (xposition -1000, moviendose a la derecha) se salian de la pantalla a los 10-15 s: sin arboles ni
+           suelo, y el fondo con los bordes a la vista. */
+        x = (int)(layer->offset.x - advancex * (1.0 - layer->ratio.x)) - (width > 0 ? (int)(bgtravelled * layer->bgspeedratio * (1.0 - layer->ratio.x)) % width : 0);
+#else
         x = (int)(layer->offset.x - (advancex + bgtravelled * layer->bgspeedratio) * (1.0 - layer->ratio.x) ) ;
+#endif
 
         //printf("layerxratio %f  %d %f\n ", layer->xratio, x, layer->bgspeedratio);
 

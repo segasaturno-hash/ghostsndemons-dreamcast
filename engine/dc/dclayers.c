@@ -710,6 +710,7 @@ void dc_layer_queue(void *handle, int x, int y, int z, int xrep, int yrep, int x
                     int alpha, int neon, int vpx, int vpy, int vpw, int vph)
 {
     dc_qitem *q;
+    int full = 1;
     if(nqueue >= MAX_QUEUE || !dc_layer_is(handle)) return;
     q = &queue[nqueue++];
     q->l = (dc_layer *)handle;
@@ -727,7 +728,7 @@ void dc_layer_queue(void *handle, int x, int y, int z, int xrep, int yrep, int x
     if(q->l->kx > 1 && q->xspan == q->l->ow)
     {
         int lim = x + xrep * q->l->ow;
-        if(q->cx1 > lim) q->cx1 = lim;
+        if(q->cx1 > lim) { q->cx1 = lim; full = 0; }
         q->xrep = (xrep + q->l->kx - 1) / q->l->kx;
         q->xspan = q->l->width;
         q->w = q->l->width;
@@ -735,7 +736,7 @@ void dc_layer_queue(void *handle, int x, int y, int z, int xrep, int yrep, int x
     if(q->l->ky > 1 && q->yspan == q->l->oh)
     {
         int lim = y + yrep * q->l->oh;
-        if(q->cy1 > lim) q->cy1 = lim;
+        if(q->cy1 > lim) { q->cy1 = lim; full = 0; }
         q->yrep = (yrep + q->l->ky - 1) / q->l->ky;
         q->yspan = q->l->height;
         q->h = q->l->height;
@@ -746,7 +747,9 @@ void dc_layer_queue(void *handle, int x, int y, int z, int xrep, int yrep, int x
     q->culled = 0;
     /* una capa normal y opaca que tapa toda la pantalla deja sin ver las anteriores (mismo z o mas atras): no se dibujan.
        Menos relleno (st4a tiene 5-6 capas a pantalla completa) */
-    if(!q->wmode && blend_mode(alpha) == 0 && item_covers(q))
+    /* OJO: solo si su recorte sigue siendo el viewport entero. Una capa replicada con el recorte cerrado a su ultima
+       repeticion (un "empty" de 4x4 en una esquina) "cubria" ese recorte minimo y dejaba sin fondo todo el nivel */
+    if(full && !q->wmode && blend_mode(alpha) == 0 && item_covers(q))
     {
         int k;
         for(k = 0; k < nqueue - 1; k++)
@@ -913,11 +916,6 @@ static int is_below(int z)
 }
 
 static void draw_items(int first, int last, int below, float scale, float sx0, float sy0, float bright);
-static int frame_dbg_ok(void)
-{
-    static int n = 0;
-    return ++n > 600;           /* tras unos segundos: la cola ya es la del juego */
-}
 
 void dc_layers_draw(int below, float scale, float sx0, float sy0, float bright)
 {
@@ -989,13 +987,25 @@ static void draw_items(int first, int last, int below, float scale, float sx0, f
                     listed = -1;
                 }
             }
-            if(listed < 0 && frame_dbg_ok())
+            if(listed && qi == first)
             {
+                /* se vuelve a listar cada vez que cambia el juego de capas (otro nivel), no mas de una vez cada 2 s */
+                static unsigned last_sig = 0;
+                static int wait = 0;
+                unsigned sig = (unsigned)nqueue;
                 int k;
-                listed = 1;
-                for(k = 0; k < nqueue; k++)
-                    printf("[capa %d] %s alpha %d z %d x %d y %d rep %dx%d %s%s\n", k, queue[k].l->name, queue[k].alpha, queue[k].z,
-                           queue[k].x, queue[k].y, queue[k].xrep, queue[k].yrep, queue[k].l->half ? "MITAD " : "", queue[k].neon ? "neon" : "");
+                for(k = 0; k < nqueue; k++) sig = sig * 31 + (unsigned)(size_t)queue[k].l + (unsigned)queue[k].alpha * 7 + (unsigned)queue[k].culled;
+                if(wait > 0) wait--;
+                /* (y en los finales, cada 2 s: sus capas se mueven solas con bgspeed) */
+                if((sig != last_sig || (listed < 0 && nqueue > 1 && strstr(queue[1].l->name, "/end/"))) && !wait)
+                {
+                    last_sig = sig; wait = 120;
+                    for(k = 0; k < nqueue; k++)
+                        printf("[capa %d] %s alpha %d z %d x %d y %d rep %dx%d paso %dx%d recorte %d,%d-%d,%d %s%s%s\n", k, queue[k].l->name, queue[k].alpha, queue[k].z,
+                               queue[k].x, queue[k].y, queue[k].xrep, queue[k].yrep, queue[k].xspan, queue[k].yspan,
+                               queue[k].cx0, queue[k].cy0, queue[k].cx1, queue[k].cy1,
+                               queue[k].l->half ? "MITAD " : "", queue[k].neon ? "neon " : "", queue[k].culled ? "TAPADA" : "");
+                }
             }
             if(qi < skipn) continue;
         }

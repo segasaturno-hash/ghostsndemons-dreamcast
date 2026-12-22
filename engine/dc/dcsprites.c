@@ -1634,6 +1634,22 @@ static void emit_one_sprite(int x, int y, s_sprite *s, s_drawmethod *dm, int fla
             pp->first_frame = frame_no;
         }
     }
+    if(dc_trz && flag && (dm->scalex > 256 || dm->scaley > 256) && s->width * s->height > 2000)
+    {
+        /* traza: cada sprite ampliado distinto, una vez (el caballo de los finales desaparecia a ratos) */
+        static const void *seen[48];
+        static int nseen = 0;
+        int k;
+        for(k = 0; k < nseen && seen[k] != (const void *)s; k++);
+        if(k == nseen && nseen < 48)
+        {
+            seen[nseen++] = s;
+            printf("[ampliado] %s %dx%d nativo %s%s fmt %d mitad %d pag %d banco %d tabla %s textura %s %dx%d\n",
+                   nf0 ? nat_names + nf0->name : "?", s->width, s->height, nf0 ? (nf ? "si" : "RECHAZADO") : "no", stub ? " (vacio)" : "",
+                   nf0 ? nf0->fmt : 0, nf0 ? nf0->half : 0, nf0 ? nf0->page : -1, bank, (flag && dm->table) ? "si" : "no",
+                   (t && t->used) ? "ok" : "NO HAY", t ? t->tw : 0, t ? t->th : 0);
+        }
+    }
     if(!t || !t->used)
     {
         if(trz && s->width * s->height > 8000)
