@@ -316,6 +316,75 @@ static tex_entry *sprite_texture(s_sprite *s, const unsigned *pal, int fill)
     return e;
 }
 
+/* sprites mas altos que la textura maxima del PVR (el rollo de creditos de end3, 416 x ~3000): se trocean en tiras de
+   BAND_H filas y cada tira es una textura normal de la cache, creada la primera vez que entra en pantalla (las que
+   salen las suelta la cache cuando hace falta sitio). Antes iban por software a pantalla completa (~24 fps). */
+#define BAND_H 256
+static tex_entry *band_texture(s_sprite *s, const unsigned *pal, int band)
+{
+    int slot, w = s->width, y0 = band * BAND_H, bh = s->height - y0, tw, th, y;
+    unsigned sig;
+    tex_entry *e;
+    unsigned short *buf, pal16[256];
+    const void *key = (const void *)((const char *)s + 4 + band);   /* dentro del propio sprite: no choca con otro */
+    if(bh > BAND_H) bh = BAND_H;
+    if(w <= 0 || bh <= 0 || w > 1024 || band > 250) return NULL;
+    sig = sprite_sig(s) + (unsigned)band * 7919u;
+    e = find_entry(key, pal, sig, &slot);
+    if(e)
+    {
+        e->last = frame_no;
+        return e;
+    }
+    if(slot < 0) { evict_one(); find_entry(key, pal, sig, &slot); if(slot < 0) return NULL; }
+    tw = pow2(w);
+    th = pow2(bh);
+    if(tw < 16) tw = 16;
+    for(y = 0; y < 256; y++) pal16[y] = pal ? c32_to_1555(pal[y]) : (unsigned short)(0x8000 | (y >> 3) * 0x421);
+    pal16[0] = 0;
+    buf = conv_buffer(tw * bh);
+    if(!buf) return NULL;
+    memset(buf, 0, tw * bh * 2);
+    {
+        int *linetab = (int *)s->data;
+        for(y = 0; y < bh; y++)
+        {
+            unsigned char *data = ((unsigned char *)(linetab + y0 + y)) + linetab[y0 + y];
+            unsigned short *d = buf + y * tw;
+            int x = 0;
+            for(;;)
+            {
+                int clear = *data++, vis;
+                if(clear == 0xFF) break;
+                x += clear;
+                vis = *data++;
+                while(vis-- > 0 && x < w)
+                {
+                    d[x++] = pal16[*data++];
+                }
+                if(vis > 0) data += vis;
+            }
+        }
+    }
+    e = &cache[slot];
+    e->tex = vram_alloc(tw * th * 2);
+    if(!e->tex)
+    {
+        conv_done(buf);
+        memset(e, 0, sizeof(*e));
+        return NULL;
+    }
+    pvr_txr_load(buf, e->tex, tw * bh * 2);
+    conv_done(buf);
+    e->key = key; e->pal = pal; e->sig = sig;
+    e->tw = tw; e->th = th; e->w = w; e->h = bh;
+    e->bytes = tw * th * 2; e->last = frame_no; e->used = 1;
+    cache_bytes += e->bytes; cache_count++;
+    fc.conv++;
+    fc.conv_kb += (tw * bh * 2) / 1024;
+    return e;
+}
+
 /* ------------------------------------------------------------------ prototipo: sprites nativos del PVR
    Preparados en PC (tools/preptex.py) en el formato final: ARGB1555, PAL4, PAL8 o VQ por paginas, a tamano
    completo o a la mitad (arte duplicado 2x; se dibuja a x2 con el mismo tamano, pivote y recorte).
@@ -1645,6 +1714,81 @@ static void emit_one_sprite(int x, int y, s_sprite *s, s_drawmethod *dm, int fla
     ncmds++;
 }
 
+/* sprite mas alto de 1024 sin transformar (los creditos de end3): por tiras de textura. Devuelve 1 si lo ha dibujado;
+   0 = que vaya por software como antes (transformado, sin VRAM...). */
+static int emit_tall_sprite(int x, int y, s_sprite *s, s_drawmethod *dm, int flag)
+{
+    nat_frame_t *nf;
+    s_sprite *px = s;
+    const unsigned *pal;
+    int b, nb, mode, first = ncmds;
+    float x0 = 0, y0 = 0, x1 = clip_w, y1 = clip_h, zx = 1, zy = 1, left, top;
+    if(s->width > 1024 || s->height <= 1024) return 0;
+    if(flag && (dm->scalex <= 0 || dm->scaley <= 0 || dm->rotate || dm->shiftx || dm->flipx || dm->flipy ||
+                dm->fillcolor != TRANSPARENT_IDX || dm->xrepeat > 1 || dm->yrepeat > 1 || dm->water.watermode))
+    {
+        static int told = 0;
+        if(!told++) printf("[dibujo] sprite alto %dx%d por software: escala %d/%d giro %d shift %d flip %d/%d relleno %d rep %d/%d agua %d\n",
+                           s->width, s->height, dm->scalex, dm->scaley, dm->rotate, dm->shiftx, dm->flipx, dm->flipy,
+                           dm->fillcolor, dm->xrepeat, dm->yrepeat, dm->water.watermode);
+        return 0;
+    }
+    if(s->mask) { static int told = 0; if(!told++) printf("[dibujo] sprite alto con mascara: por software\n"); return 0; }
+    nf = nat_on == 1 ? nat_lookup(s) : NULL;
+    if(nf && nat_last_stub) px = nat_pixels(s, nf, 1);      /* fotograma nativo sin pixeles: los de verdad */
+    if(!px || px->width != s->width || px->height != s->height)
+    {
+        static int told = 0;
+        if(!told++) printf("[dibujo] sprite alto %dx%d: pixeles %dx%d, por software\n", s->width, s->height, px ? px->width : 0, px ? px->height : 0);
+        return 0;
+    }
+    pal = (const unsigned *)((flag && dm->table) ? dm->table : s->palette);
+    mode = flag ? blend_of(dm->alpha) : 0;
+    if(mode == 5) mode = 1;
+    if(flag) { zx = dm->scalex / 256.0f; zy = dm->scaley / 256.0f; }
+    left = x - (s->centerx + (flag ? dm->centerx : 0)) * zx;
+    top = y - (s->centery + (flag ? dm->centery : 0)) * zy;
+    if(flag && dm->clipw > 0 && dm->cliph > 0)
+    {
+        if(dm->clipx > x0) x0 = dm->clipx;
+        if(dm->clipy > y0) y0 = dm->clipy;
+        if(dm->clipx + dm->clipw < x1) x1 = dm->clipx + dm->clipw;
+        if(dm->clipy + dm->cliph < y1) y1 = dm->clipy + dm->cliph;
+    }
+    nb = (s->height + BAND_H - 1) / BAND_H;
+    for(b = 0; b < nb; b++)
+    {
+        int bh = s->height - b * BAND_H;
+        float by0 = top + b * BAND_H * zy;
+        tex_entry *t;
+        cmd_t *c;
+        if(bh > BAND_H) bh = BAND_H;
+        if(by0 + bh * zy <= y0 || by0 >= y1) continue;     /* tira fuera de pantalla: ni se crea */
+        if(ncmds >= MAX_CMDS) break;
+        t = band_texture(px, pal, b);
+        if(!t || !t->used)
+        {
+            static int told = 0;
+            if(!told++) printf("[dibujo] sprite alto %dx%d: sin textura para la tira %d (VRAM libre %u KB), por software\n",
+                               s->width, s->height, b, (unsigned)(pvr_mem_available() / 1024));
+            ncmds = first;
+            return 0;
+        }
+        c = &cmds[ncmds];
+        /* sin filtro (como el escalado por software del motor, y sin costuras entre tiras) */
+        c->type = C_QUAD; c->textured = 1; c->t = t; c->bank = -1; c->point = 1;
+        c->x[0] = c->x[2] = left; c->x[1] = c->x[3] = left + s->width * zx;
+        c->y[0] = c->y[1] = by0; c->y[2] = c->y[3] = by0 + bh * zy;
+        c->u[0] = c->u[2] = 0; c->u[1] = c->u[3] = (float)s->width / t->tw;
+        c->v[0] = c->v[1] = 0; c->v[2] = c->v[3] = (float)bh / t->th;
+        if(!clip_axis(c, x0, y0, x1, y1)) continue;
+        c->mode = mode;
+        c->col = 0xFFFFFF;
+        ncmds++;
+    }
+    return 1;
+}
+
 void dc_spr_emit_sprite(int x, int y, int z, int sortid, void *sprite, void *drawmethod)
 {
     s_sprite *s = (s_sprite *)sprite;
@@ -1657,6 +1801,16 @@ void dc_spr_emit_sprite(int x, int y, int z, int sortid, void *sprite, void *dra
     /* mas de 1024 de lado no cabe en ninguna textura del PVR (el rollo de creditos de end3, 416 x ~3000): por software */
     if((flag && (dm->water.watermode || s->mask)) || s->width > 1024 || s->height > 1024)
     {
+        if(emit_tall_sprite(x, y, s, dm, flag)) return;
+        {
+            static int told_w = 0, told_h = 0;
+            if(told_w != s->width || told_h != s->height)
+            {
+                told_w = s->width; told_h = s->height;
+                printf("[dibujo] por software: sprite %dx%d flag %d agua %d mascara %d\n", s->width, s->height, flag,
+                       flag ? dm->water.watermode : 0, s->mask ? 1 : 0);
+            }
+        }
         software_fallback_sprite(x, y, s, dm);
         return;
     }
