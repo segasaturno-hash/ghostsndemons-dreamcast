@@ -10555,7 +10555,8 @@ HRESULT openbor_projectile(ScriptVariant **varlist , ScriptVariant **pretvar, in
         extern int dc_profile, dc_trz;
         extern Varlist global_var_list;
         extern ScriptVariant *Varlist_GetByName(Varlist *varlist, char *theName);
-        if((dc_profile || dc_trz) && self)
+        /* solo con trazas (dcdebug sin dcquiet): con dcprof cada proyectil costaba 3,3 ms de consola serie y falseaba la medida */
+        if(dc_trz && self)
         {
             ScriptVariant *nv = Varlist_GetByName(&global_var_list, "nrshot");
             printf("[lanza] nrshot %d mp %d anim %d frame %d\n", nv && nv->vt == VT_INTEGER ? (int)nv->lVal : -1,

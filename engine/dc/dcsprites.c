@@ -1184,6 +1184,18 @@ void dc_frame_dump(const char *why)
     }
     if(st_nsum) printf("== MEDIA %s: %u.%u ms por cuadro = %u.%u fps (%u cuadros)\n", why, (unsigned)(st_sum_us / st_nsum / 1000), (unsigned)(st_sum_us / st_nsum / 100 % 10), (unsigned)(1000000ULL * st_nsum / st_sum_us), (unsigned)(10000000ULL * st_nsum / st_sum_us % 10), st_nsum);
     if(st_nsum) printf("   CPU medio por cuadro: logica %u.%u ms + dibujo %u.%u ms = %u.%u ms\n", (unsigned)(st_logic_us / st_nsum / 1000), (unsigned)(st_logic_us / st_nsum / 100 % 10), (unsigned)(st_draw_us / st_nsum / 1000), (unsigned)(st_draw_us / st_nsum / 100 % 10), (unsigned)((st_logic_us + st_draw_us) / st_nsum / 1000), (unsigned)((st_logic_us + st_draw_us) / st_nsum / 100 % 10));
+    {
+        extern unsigned dc_vconv_us, dc_vlist_us, dc_vdirty_n;
+        printf("   video: conversion de la pantalla de software %u ms en %u cuadros (de %u); envio de listas al PVR %u ms en total\n",
+               dc_vconv_us / 1000, dc_vdirty_n, st_frames, dc_vlist_us / 1000);
+        {
+            extern unsigned dc_vpart_us[5];
+            printf("   video, partes (ms): paletas %u, abrir escena %u, lista opaca %u, lista translucida %u, cerrar escena %u\n",
+                   dc_vpart_us[0] / 1000, dc_vpart_us[1] / 1000, dc_vpart_us[2] / 1000, dc_vpart_us[3] / 1000, dc_vpart_us[4] / 1000);
+            memset(dc_vpart_us, 0, sizeof(dc_vpart_us));
+        }
+        dc_vconv_us = dc_vlist_us = dc_vdirty_n = 0;
+    }
     st_sum_us = 0; st_logic_us = 0; st_draw_us = 0; st_nsum = 0;
     printf("== cuadros (%s): %u, por encima de 16.7 ms %u, maximo %u.%u ms (cuadro %u); ruta %s\n", why, st_frames, st_over,
            st_max_us / 1000, (st_max_us / 100) % 10, st_max_frame, nat_on == 1 ? "NATIVA" : "antigua");
@@ -1826,12 +1838,13 @@ void dc_spr_draw_list(int list, float scale, float sx0, float sy0, float bright)
     int i, k;
     pvr_poly_cxt_t cxt;
     pvr_poly_hdr_t hdr;
-    pvr_vertex_t v;
+    pvr_dr_state_t dr;
     tex_entry *cur_t = (tex_entry *)1;
     int cur_mode = -1, cur_tex = -1, cur_bank = -2, cur_point = -1;
     static int legacy = -1;     /* data/dclegacy.txt: dibujo antiguo (todo translucido, orden de envio, sin profundidad) */
     if(legacy < 0) legacy = testpackfile("data/dclegacy.txt", packfile) >= 0;
     if(legacy && list != PVR_LIST_TR_POLY) return;
+    pvr_dr_init(&dr);
     for(i = 0; i < ncmds; i++)
     {
         cmd_t *c = &cmds[i];
@@ -1922,17 +1935,22 @@ void dc_spr_draw_list(int list, float scale, float sx0, float sy0, float bright)
         g = (unsigned)(((c->col >> 8) & 0xFF) * f);
         b = (unsigned)(((c->col >> 16) & 0xFF) * f);
         if(!c->textured && c->mode <= 1) a8 = (c->mode == 1) ? 128 : 255;
-        v.argb = (a8 << 24) | (r << 16) | (g << 8) | b;
-        v.oargb = 0;
-        v.z = z;
-        for(k = 0; k < 4; k++)
         {
-            v.flags = (k == 3) ? PVR_CMD_VERTEX_EOL : PVR_CMD_VERTEX;
-            v.x = sx0 + c->x[k] * scale;
-            v.y = sy0 + c->y[k] * scale;
-            v.u = c->u[k];
-            v.v = c->v[k];
-            pvr_prim(&v, sizeof(v));
+            /* envio directo al TA (pvr_dr): el vertice se escribe en la cola de escritura, sin copia intermedia */
+            uint32 argb = (a8 << 24) | (r << 16) | (g << 8) | b;
+            for(k = 0; k < 4; k++)
+            {
+                pvr_vertex_t *pv = pvr_dr_target(dr);
+                pv->flags = (k == 3) ? PVR_CMD_VERTEX_EOL : PVR_CMD_VERTEX;
+                pv->x = sx0 + c->x[k] * scale;
+                pv->y = sy0 + c->y[k] * scale;
+                pv->z = z;
+                pv->u = c->u[k];
+                pv->v = c->v[k];
+                pv->argb = argb;
+                pv->oargb = 0;
+                pvr_dr_commit(pv);
+            }
         }
     }
 }

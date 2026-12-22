@@ -37,6 +37,9 @@ typedef struct dc_layer
 {
     int magic;
     int width, height;
+    /* imagen pequena replicada kx x ky veces al cargar (ow x oh = tamano original, el que ve el motor): una capa de 16x16
+       repetida 30x17 eran 510 quads por cuadro; replicada a 240x240 son unos 40 */
+    int ow, oh, kx, ky;
     int cols, rows;
     int half, cell;             /* modo mitad; px de juego que cubre una baldosa (62 o 60) */
     char name[28];              /* cola del nombre de fichero (depuracion) */
@@ -51,6 +54,7 @@ typedef struct
 {
     dc_layer *l;
     int x, y, z, xrep, yrep, xspan, yspan, alpha, neon;
+    int w, h;                   /* extension util de la capa en cada repeticion (la replicada, o la original si no se pudo agrupar) */
     int cx0, cy0, cx1, cy1;     /* recorte (viewport) en coordenadas de juego */
     int wmode, wamp, wtime;     /* agua (watermode 1/2): amplitud, tiempo de onda; 0 = sin agua */
     float wlen;                 /* paso del seno por linea (256 / longitud de onda) */
@@ -413,6 +417,9 @@ static dc_layer *build(rowsrc *s, int neon, int half)
     l->magic = DC_LAYER_MAGIC;
     l->width = s->w;
     l->height = s->h;
+    l->ow = s->w;
+    l->oh = s->h;
+    l->kx = l->ky = 1;
     l->half = half;
     l->cell = half ? CELL_H * 2 : CELL;
     l->cols = (w + C - 1) / C;
@@ -547,6 +554,8 @@ void *dc_layer_load(char *filename, int transparent, int neon, int *width, int *
     rowsrc s;
     dc_layer *l = NULL;
     int pass;
+    unsigned char *rep = NULL;
+    int kx = 1, ky = 1, rep_ow = 0, rep_oh = 0;
 
     if(screenformat != PIXEL_32 || pixelformat != PIXEL_x8) return NULL;
     init_once();
@@ -569,10 +578,46 @@ void *dc_layer_load(char *filename, int transparent, int neon, int *width, int *
             pal_from_engine(&s, (unsigned char *)bmp->palette);
             s.rgb[0][0] = s.rgb[0][1] = s.rgb[0][2] = 0;
         }
+        {
+            /* imagen pequena (menos de dos baldosas de lado): se replica hasta ~248 px para que sus repeticiones en pantalla
+               sean pocos quads grandes en vez de cientos de pequenos */
+            int ow = s.w, oh = s.h;
+            rep = NULL;
+            kx = ky = 1;
+            if(s.w > 0 && s.h > 0 && (s.w < 124 || s.h < 124))
+            {
+                kx = s.w < 124 ? 248 / s.w : 1;
+                ky = s.h < 124 ? 248 / s.h : 1;
+                if(kx < 1) kx = 1;
+                if(ky < 1) ky = 1;
+                if((kx > 1 || ky > 1) && s.w * kx * s.h * ky <= 128 * 1024 && (rep = malloc(s.w * kx * s.h * ky)) != NULL)
+                {
+                    int yy, k, W = s.w * kx;
+                    for(yy = 0; yy < s.h; yy++)
+                    {
+                        unsigned char *d = rep + yy * W;
+                        next_row(&s, yy, d);
+                        for(k = 1; k < kx; k++) memcpy(d + k * s.w, d, s.w);
+                    }
+                    for(k = 1; k < ky; k++) memcpy(rep + k * s.h * W, rep, s.h * W);
+                    s.bmp = rep;
+                    s.w = W;
+                    s.h *= ky;
+                }
+                else kx = ky = 1;
+            }
+            rep_ow = ow; rep_oh = oh;
+        }
         half = pass == 0 && !(s.w & 1) && !(s.h & 1) && s.w >= 4 && s.h >= 4;
         if(pass == 1 || !half) pass = 1;            /* sin intento en mitad: esta ya es la pasada completa */
         l = build(&s, neon, half);
+        if(l)
+        {
+            l->ow = rep_ow; l->oh = rep_oh;
+            l->kx = kx; l->ky = ky;
+        }
         close_src(&s);
+        free(rep);
         if(bmp) freebitmap(bmp);
         if(!l && !(half && s.inexact)) break;       /* fallo real (memoria): no se reintenta */
     }
@@ -581,10 +626,11 @@ void *dc_layer_load(char *filename, int transparent, int neon, int *width, int *
         int fl = (int)strlen(filename);
         strncpy(l->name, filename + (fl > 27 ? fl - 27 : 0), 27);
         l->name[27] = 0;
-        if(width) *width = l->width;
-        if(height) *height = l->height;
+        if(width) *width = l->ow;       /* el motor trabaja con el tamano original */
+        if(height) *height = l->oh;
         printf("[dclayers] %s %dx%d%s -> %d baldosas en total, banco %d (%d colores)\n",
-               filename, l->width, l->height, l->half ? " MITAD" : "", ntiles, l->bank, bankused[l->bank]);
+               filename, l->ow, l->oh, l->half ? " MITAD" : "", ntiles, l->bank, bankused[l->bank]);
+        if(l->kx > 1 || l->ky > 1) printf("[dclayers]   replicada %dx%d veces (%dx%d px)\n", l->kx, l->ky, l->width, l->height);
     }
     return l;
 }
@@ -640,7 +686,7 @@ static int item_covers(const dc_qitem *q)
         int i = (x - q->x) / q->xspan, lx;
         if(i >= q->xrep) return 0;
         lx = x - (q->x + i * q->xspan);
-        if(lx >= l->width) return 0;
+        if(lx >= q->w) return 0;
         col[n++] = (short)(lx / l->cell);
     }
     for(y = q->cy0; y < q->cy1; y += 16)
@@ -649,7 +695,7 @@ static int item_covers(const dc_qitem *q)
         const short *row;
         if(j >= q->yrep) return 0;
         ly = y - (q->y + j * q->yspan);
-        if(ly >= l->height) return 0;
+        if(ly >= q->h) return 0;
         row = &l->cells[(ly / l->cell) * l->cols];
         for(k = 0; k < n; k++)
         {
@@ -669,11 +715,31 @@ void dc_layer_queue(void *handle, int x, int y, int z, int xrep, int yrep, int x
     q->l = (dc_layer *)handle;
     q->x = x; q->y = y; q->z = z;
     q->xrep = xrep; q->yrep = yrep;
-    q->xspan = xspan > 0 ? xspan : q->l->width;
-    q->yspan = yspan > 0 ? yspan : q->l->height;
+    q->xspan = xspan > 0 ? xspan : q->l->ow;
+    q->yspan = yspan > 0 ? yspan : q->l->oh;
     q->alpha = alpha;
     q->neon = neon;
     q->cx0 = vpx; q->cy0 = vpy; q->cx1 = vpx + vpw; q->cy1 = vpy + vph;
+    q->w = q->l->ow;
+    q->h = q->l->oh;
+    /* capa replicada al cargar: si las repeticiones van pegadas (paso = tamano original) se agrupan de kx en kx y el
+       recorte se cierra donde acababa la ultima repeticion original; si llevan separacion, solo vale la primera copia */
+    if(q->l->kx > 1 && q->xspan == q->l->ow)
+    {
+        int lim = x + xrep * q->l->ow;
+        if(q->cx1 > lim) q->cx1 = lim;
+        q->xrep = (xrep + q->l->kx - 1) / q->l->kx;
+        q->xspan = q->l->width;
+        q->w = q->l->width;
+    }
+    if(q->l->ky > 1 && q->yspan == q->l->oh)
+    {
+        int lim = y + yrep * q->l->oh;
+        if(q->cy1 > lim) q->cy1 = lim;
+        q->yrep = (yrep + q->l->ky - 1) / q->l->ky;
+        q->yspan = q->l->height;
+        q->h = q->l->height;
+    }
     q->wmode = dc_lw_mode; q->wamp = dc_lw_amp; q->wtime = dc_lw_time;
     q->wlen = dc_lw_wavelength > 0 ? 256.0f / dc_lw_wavelength : 0;
     if(!q->wamp || q->wlen <= 0) q->wmode = 0;
@@ -826,18 +892,19 @@ static pvr_poly_hdr_t *get_hdr(int a, int bank, int hi)
 }
 
 unsigned dc_layer_area = 0, dc_layer_quads = 0;    /* medida: pixeles y quads de capas por cuadro */
-static void quad(float x0, float y0, float x1, float y1, float u0, float v0, float u1, float v1, uint32 col)
+/* Envio directo al TA por las colas de escritura (pvr_dr): el vertice se escribe ya en su destino. Con pvr_prim cada
+   vertice se montaba en la pila y se copiaba con una llamada; con 750 baldosas (st7h) eran 4 ms por cuadro. */
+static pvr_dr_state_t dr_state;
+#define DR_VERT(fl, px, py, pu, pv) do { pvr_vertex_t *_v = pvr_dr_target(dr_state); _v->flags = (fl); _v->x = (px); _v->y = (py); \
+        _v->z = pass_z; _v->u = (pu); _v->v = (pv); _v->argb = col; _v->oargb = 0; pvr_dr_commit(_v); } while(0)
+static inline void quad(float x0, float y0, float x1, float y1, float u0, float v0, float u1, float v1, uint32 col)
 {
-    pvr_vertex_t v;
     dc_layer_quads++;
-    dc_layer_area += (unsigned)fabsf((x1 - x0) * (y1 - y0));
-    v.argb = col; v.oargb = 0; v.z = pass_z;
-    v.flags = PVR_CMD_VERTEX;
-    v.x = x0; v.y = y0; v.u = u0; v.v = v0; pvr_prim(&v, sizeof(v));
-    v.x = x1; v.y = y0; v.u = u1; v.v = v0; pvr_prim(&v, sizeof(v));
-    v.x = x0; v.y = y1; v.u = u0; v.v = v1; pvr_prim(&v, sizeof(v));
-    v.flags = PVR_CMD_VERTEX_EOL;
-    v.x = x1; v.y = y1; v.u = u1; v.v = v1; pvr_prim(&v, sizeof(v));
+    dc_layer_area += (unsigned)((x1 - x0) * (y1 - y0));
+    DR_VERT(PVR_CMD_VERTEX, x0, y0, u0, v0);
+    DR_VERT(PVR_CMD_VERTEX, x1, y0, u1, v0);
+    DR_VERT(PVR_CMD_VERTEX, x0, y1, u0, v1);
+    DR_VERT(PVR_CMD_VERTEX_EOL, x1, y1, u1, v1);
 }
 
 static int is_below(int z)
@@ -874,7 +941,29 @@ void dc_layer_draw_item(int i, float scale, float sx0, float sy0, float bright)
 static void draw_items(int first, int last, int below, float scale, float sx0, float sy0, float bright)
 {
     int qi, i, j, cx, cy;
+    int rep_ja, rep_jb, rep_ia, rep_ib;
     int cur_a = -1, cur_bank = -1, cur_mode = -1;
+    const float inv_atlas = 1.0f / ATLAS;
+    /* posicion (bx, by) de cada bloque del atlas (orden de Morton), calculada una vez */
+    static unsigned char blk_x[256], blk_y[256];
+    static int blk_ok = 0;
+    if(!blk_ok)
+    {
+        int b, k;
+        blk_ok = 1;
+        for(b = 0; b < 256; b++)
+        {
+            int bx = 0, by = 0;
+            for(k = 0; k < 4; k++)
+            {
+                by |= ((b >> (2 * k)) & 1) << k;
+                bx |= ((b >> (2 * k + 1)) & 1) << k;
+            }
+            blk_x[b] = (unsigned char)bx;
+            blk_y[b] = (unsigned char)by;
+        }
+    }
+    pvr_dr_init(&dr_state);
     for(qi = first; qi <= last; qi++)
     {
         dc_qitem *q = &queue[qi];
@@ -933,18 +1022,29 @@ static void draw_items(int first, int last, int below, float scale, float sx0, f
         c8 = (int)(bright * a8);
         if(mode == 2 || mode == 3) c8 = (int)(bright * 255);
         col = ((uint32)a8 << 24) | ((uint32)c8 << 16) | ((uint32)c8 << 8) | (uint32)c8;
-        for(j = 0; j < q->yrep; j++)
+        /* solo las repeticiones que pueden caer en el recorte (con una de margen a cada lado; la comprobacion exacta sigue
+           dentro): los fondos con xrepeat de miles se recorrian enteros en cada pasada */
+        {
+            int ja = (q->cy0 - q->h - q->y) / q->yspan - 1, jb = (q->cy1 - q->y) / q->yspan + 1;
+            int ia = (q->cx0 - q->w - q->x) / q->xspan - 1, ib = (q->cx1 - q->x) / q->xspan + 1;
+            if(ja < 0) ja = 0;
+            if(ia < 0) ia = 0;
+            if(jb > q->yrep - 1) jb = q->yrep - 1;
+            if(ib > q->xrep - 1) ib = q->xrep - 1;
+            rep_ja = ja; rep_jb = jb; rep_ia = ia; rep_ib = ib;
+        }
+        for(j = rep_ja; j <= rep_jb; j++)
         {
             int oy = q->y + j * q->yspan;
             int cy_a, cy_b;
-            if(oy >= q->cy1 || oy + l->height <= q->cy0) continue;
+            if(oy >= q->cy1 || oy + q->h <= q->cy0) continue;
             cy_a = (q->cy0 - oy) / l->cell; if(cy_a < 0) cy_a = 0;
             cy_b = (q->cy1 - 1 - oy) / l->cell; if(cy_b >= l->rows) cy_b = l->rows - 1;
-            for(i = 0; i < q->xrep; i++)
+            for(i = rep_ia; i <= rep_ib; i++)
             {
                 int ox = q->x + i * q->xspan;
                 int cx_a, cx_b;
-                if(ox >= q->cx1 || ox + l->width <= q->cx0) continue;
+                if(ox >= q->cx1 || ox + q->w <= q->cx0) continue;
                 cx_a = (q->cx0 - ox) / l->cell; if(cx_a < 0) cx_a = 0;
                 cx_b = (q->cx1 - 1 - ox) / l->cell; if(cx_b >= l->cols) cx_b = l->cols - 1;
                 for(cy = cy_a; cy <= cy_b; cy++)
@@ -952,7 +1052,7 @@ static void draw_items(int first, int last, int below, float scale, float sx0, f
                     for(cx = cx_a; cx <= cx_b; cx++)
                     {
                         int id = l->cells[cy * l->cols + cx];
-                        int a, blk, bx, by, k, nb = l->half ? 4 : 3, T = l->half ? TILE_H : TILE, hi;
+                        int a, blk, bx, by, T = l->half ? TILE_H : TILE, hi;
                         float gx0, gy0, gx1, gy1, tu, tv, tk = l->half ? 0.5f : 1.0f;
                         if(id < 0) continue;
                         /* lista de esta baldosa: opaca -> OP, huecos -> PT (solo con mezcla normal), el resto TR */
@@ -966,17 +1066,14 @@ static void draw_items(int first, int last, int below, float scale, float sx0, f
                         /* zona util de la baldosa en coordenadas de juego */
                         gx0 = ox + cx * l->cell;
                         gy0 = oy + cy * l->cell;
-                        gx1 = gx0 + l->cell; if(gx1 > ox + l->width) gx1 = ox + l->width;
-                        gy1 = gy0 + l->cell; if(gy1 > oy + l->height) gy1 = oy + l->height;
+                        gx1 = gx0 + l->cell; if(gx1 > ox + q->w) gx1 = ox + q->w;
+                        gy1 = gy0 + l->cell; if(gy1 > oy + q->h) gy1 = oy + q->h;
                         /* posicion de la baldosa en el atlas */
                         a = id >> 8;
                         blk = id & 255;
-                        bx = by = 0;
-                        for(k = 0; k < nb; k++)
-                        {
-                            by |= ((blk >> (2 * k)) & 1) << k;
-                            bx |= ((blk >> (2 * k + 1)) & 1) << k;
-                        }
+                        if(!l->half) blk &= 63;      /* baldosas de 64: 3 bits por eje, como antes */
+                        bx = blk_x[blk];
+                        by = blk_y[blk];
                         tu = bx * T + 1 - gx0 * tk;   /* u_texel = tu + gx * tk */
                         tv = by * T + 1 - gy0 * tk;
                         /* recorte al viewport */
@@ -1009,12 +1106,12 @@ static void draw_items(int first, int last, int below, float scale, float sx0, f
                                     int ye = yy + strip < (int)y1 ? yy + strip : (int)y1, r = yy - oy, sh;
                                     sh = (int)(_sinfactors[(int)(s0 + r * q->wlen) % 256] * q->wamp + 0.5f) - u;
                                     quad(sx0 + (x0 + sh) * scale, sy0 + yy * scale, sx0 + (x1 + sh) * scale, sy0 + ye * scale,
-                                         (tu + x0 * tk) / ATLAS, (tv + yy * tk) / ATLAS, (tu + x1 * tk) / ATLAS, (tv + ye * tk) / ATLAS, col);
+                                         (tu + x0 * tk) * inv_atlas, (tv + yy * tk) * inv_atlas, (tu + x1 * tk) * inv_atlas, (tv + ye * tk) * inv_atlas, col);
                                 }
                                 continue;
                             }
                             quad(sx0 + x0 * scale, sy0 + y0 * scale, sx0 + x1 * scale, sy0 + y1 * scale,
-                                 (tu + x0 * tk) / ATLAS, (tv + y0 * tk) / ATLAS, (tu + x1 * tk) / ATLAS, (tv + y1 * tk) / ATLAS, col);
+                                 (tu + x0 * tk) * inv_atlas, (tv + y0 * tk) * inv_atlas, (tu + x1 * tk) * inv_atlas, (tv + y1 * tk) * inv_atlas, col);
                         }
                     }
                 }

@@ -260,16 +260,19 @@ void dc_prof_mark(int slot)
 /* contador siempre visible: FPS reales (cuadros enviados al PVR por segundo), RAM y VRAM */
 extern int startup_done;
 void screen_printf(s_screen *screen, int x, int y, int which, char *format, ...);
+static int stats_changed = 1;   /* los numeros del contador han cambiado (una vez por segundo): hay que redibujarlo */
+static int stats_nocount = 0;   /* solo pintar el texto, sin contar otro cuadro */
 static void stats_overlay(s_screen *src)
 {
     static uint64 t0 = 0;
     static int frames = 0, fps = 0;
     static int used_kb = 0, free_kb = 0, vram_kb = 0;
     uint64 now = timer_ms_gettime64();
-    frames++;
+    if(!stats_nocount) frames++;
     if(t0 == 0) t0 = now;
-    if(now - t0 >= 1000)
+    if(!stats_nocount && now - t0 >= 1000)
     {
+        stats_changed = 1;
         struct mallinfo mi = mallinfo();
         unsigned int brk = (unsigned int)sbrk(0);
         fps = (int)(frames * 1000 / (now - t0));
@@ -287,7 +290,7 @@ static void stats_overlay(s_screen *src)
         free_kb = (int)((0x8CFF0000u - brk) + mi.fordblks) / 1024;
         vram_kb = (int)(pvr_mem_available() / 1024);
     }
-    if(startup_done)
+    if(startup_done && src)
     {
         screen_printf(src, 2, 2, 0, "FPS %d  RAM %d.%d MB usada %d KB libre  VRAM %d KB libre",
                       fps, used_kb / 1024, (used_kb % 1024) * 10 / 1024, free_kb, vram_kb);
@@ -324,11 +327,21 @@ static void stats_pvr(void)
         pvr_poly_compile(&stat_hdr, &cxt);
     }
     {
+        /* el texto solo cambia una vez por segundo: redibujarlo, convertirlo y subirlo en cada cuadro costaba 1,8 ms por cuadro */
+        static int was_started = -1;
+        stats_overlay(NULL);            /* cuenta el cuadro y, cada segundo, renueva los numeros */
+        if(!stats_changed && was_started == startup_done) return;
+        stats_changed = 0;
+        was_started = startup_done;
+    }
+    {
         uint32 *p = (uint32 *)stat_scr->data;
         int n = stat_scr->width * stat_scr->height;
         while(n--) *p++ = DC_SCREEN_KEY;
     }
+    stats_nocount = 1;
     stats_overlay(stat_scr);
+    stats_nocount = 0;
     dc_overlay_dirty = dirty;       /* screen_printf lo marca; aqui no cuenta */
     for(y = 0; y < STAT_H; y++)
     {
@@ -361,6 +374,8 @@ static void stat_quad(void)
 }
 
 unsigned dc_vid_us = 0, dc_vwait_us = 0;      /* registro de cuadros: video_copy_screen y su espera */
+unsigned dc_vconv_us = 0, dc_vlist_us = 0, dc_vdirty_n = 0;   /* acumulados entre volcados */
+unsigned dc_vpart_us[5];        /* paletas, abrir escena, lista opaca, lista translucida, cerrar escena */
 static int video_copy_screen_real(s_screen *src);
 int video_copy_screen(s_screen *src)
 {
@@ -387,19 +402,38 @@ static int video_copy_screen_real(s_screen *src)
         stats_pvr();
         prof_acc[2] += b - a;
         prof_acc[3] += c - b;
+        {
+        uint64 m1, m2, m3, m4;
         dc_layers_update_palette();
         dc_spr_apply_palettes();        /* bancos de los sprites nativos de este cuadro */
+        m1 = timer_us_gettime64();
         pvr_scene_begin();
         /* listas en el orden que pide el TA: OP, TR, PT (el PVR las pinta OP, PT, TR) */
         pvr_list_begin(PVR_LIST_OP_POLY);
+        m2 = timer_us_gettime64();
         dc_spr_draw_list(PVR_LIST_OP_POLY, dst_scale, dst_x0, dst_y0, br);
         pvr_list_finish();
+        m3 = timer_us_gettime64();
         pvr_list_begin(PVR_LIST_TR_POLY);
         dc_spr_draw_list(PVR_LIST_TR_POLY, dst_scale, dst_x0, dst_y0, br);
         if(dirty) screen_quad(&hdr_key, bright_col());
         if(startup_done) stat_quad();
         pvr_list_finish();
+        m4 = timer_us_gettime64();
         pvr_scene_finish();
+        {
+            /* medida: reparto de video_copy_screen (conversion de la pantalla de software / envio de listas al PVR) */
+            uint64 e = timer_us_gettime64();
+            dc_vconv_us += (unsigned)(b - a);
+            dc_vlist_us += (unsigned)(e - c);
+            dc_vdirty_n += dirty ? 1 : 0;
+            dc_vpart_us[0] += (unsigned)(m1 - c);
+            dc_vpart_us[1] += (unsigned)(m2 - m1);
+            dc_vpart_us[2] += (unsigned)(m3 - m2);
+            dc_vpart_us[3] += (unsigned)(m4 - m3);
+            dc_vpart_us[4] += (unsigned)(e - m4);
+        }
+        }
         return 1;
     }
     stats_overlay(src);
