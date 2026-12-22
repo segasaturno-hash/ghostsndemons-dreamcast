@@ -8,41 +8,61 @@
 
 #include "Instruction.h"
 #include <stdlib.h>
+#include <stddef.h>
 #include <string.h>
+
+/* compat DC: token de la instruccion recortado a su texto (ver Token en Lexer.h). Quien vaya a alargar el texto
+   debe pedir antes el tamano completo con Instruction_FullToken. */
+static Token *compat_short_token(Token *src)
+{
+    size_t n = src ? strlen(src->theSource) : 0;
+    Token *t = malloc(offsetof(Token, theSource) + n + 1);
+    if(src)
+    {
+        memcpy(t, src, offsetof(Token, theSource));
+        memcpy(t->theSource, src->theSource, n);
+    }
+    else
+    {
+        memset(t, 0, offsetof(Token, theSource));
+        t->theType = END_OF_TOKENS;
+    }
+    t->theSource[n] = 0;
+    return t;
+}
+void Instruction_FullToken(Instruction *pins)
+{
+    Token *t;
+    size_t n;
+    if(!pins->theToken) return;
+    n = strlen(pins->theToken->theSource);
+    t = malloc(sizeof(Token));
+    memset(t, 0, sizeof(Token));
+    memcpy(t, pins->theToken, offsetof(Token, theSource) + n + 1);
+    free(pins->theToken);
+    pins->theToken = t;
+}
 
 void Instruction_InitViaToken(Instruction *pins, OpCode code, Token *pToken )
 {
     memset(pins, 0, sizeof(Instruction));
     pins->OpCode = code;
-    pins->theToken = malloc(sizeof(Token));
-    memset(pins->theToken, 0, sizeof(Token));
-    if(pToken)
-    {
-        *(pins->theToken) = *pToken;
-    }
-    else
-    {
-        pins->theToken->theType = END_OF_TOKENS;
-    }
+    pins->theToken = compat_short_token(pToken);
 }
 
 void Instruction_InitViaLabel(Instruction *pins, OpCode code, LPCSTR label )
 {
     memset(pins, 0, sizeof(Instruction));
     pins->OpCode = code;
-    pins->theToken = malloc(sizeof(Token));
-    memset(pins->theToken, 0, sizeof(Token));
-    pins->theToken->theType = END_OF_TOKENS;
-    pins->Label = malloc(sizeof(CHAR) * (MAX_STR_LEN + 1));
+    pins->theToken = compat_short_token(NULL);
+    pins->Label = malloc(strlen(label) + 1);
     strcpy(pins->Label, label);
 }
 
 void Instruction_Init(Instruction *pins)
 {
     memset(pins, 0, sizeof(Instruction));
-    pins->theToken = malloc(sizeof(Token));
-    memset(pins->theToken, 0, sizeof(Token));
-    pins->theToken->theType = END_OF_TOKENS;
+    pins->theToken = compat_short_token(NULL);
 }
 
 void Instruction_Clear(Instruction *pins)

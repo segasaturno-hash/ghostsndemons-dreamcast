@@ -35014,7 +35014,17 @@ void openborMain(int argc, char **argv)
                 if(compat_boot_level[0])
                 {
                     skiptoset = 0;
-                    printf("[arranque] directo a %s\n", compat_boot_level);
+                    {
+                        /* SOLO pruebas: data/dcset.txt = dificultad del arranque directo (0 facil, 1 normal, 2 pro) */
+                        char sb[8] = "";
+                        int hs = openpackfile("data/dcset.txt", packfile);
+                        if(hs >= 0)
+                        {
+                            if(readpackfile(hs, sb, 1) == 1 && sb[0] >= '0' && sb[0] <= '9') skiptoset = sb[0] - '0';
+                            closepackfile(hs);
+                        }
+                    }
+                    printf("[arranque] directo a %s (dificultad %d)\n", compat_boot_level, skiptoset);
                 }
             }
         }

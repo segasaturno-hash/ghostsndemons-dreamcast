@@ -7,6 +7,7 @@
  */
 
 #include "Parser.h"
+void Instruction_FullToken(Instruction *pins);
 
 Parser *pcurParser = NULL;
 
@@ -1841,6 +1842,7 @@ void Parser_Unary_expr(Parser *pparser )
                 pInstruction->OpCode == CONSTDBL )
         {
             //convert to negative constant
+            Instruction_FullToken(pInstruction);
             sprintf(buf, "-%s", pInstruction->theToken->theSource);
             strncpy(pInstruction->theToken->theSource, buf, TOKEN_SOURCE_LEN);
             pInstruction->theToken->theSource[TOKEN_SOURCE_LEN] = '\0';
@@ -1865,6 +1867,7 @@ void Parser_Unary_expr(Parser *pparser )
                 pInstruction->OpCode == CONSTSTR)
         {
             //convert to negative constant
+            Instruction_FullToken(pInstruction);
             sprintf(buf, "!%s", pInstruction->theToken->theSource);
             strncpy(pInstruction->theToken->theSource, buf, TOKEN_SOURCE_LEN);
             pInstruction->theToken->theSource[TOKEN_SOURCE_LEN] = '\0';
@@ -1927,7 +1930,7 @@ void Parser_Postfix_expr2(Parser *pparser )
     {
         //cache the token of the field source for assignment expressions.
         pInstruction = (Instruction *)List_Retrieve(pparser->pIList);
-        pparser->theFieldToken = *(pInstruction->theToken);
+        Instruction_FullToken(pInstruction); pparser->theFieldToken = *(pInstruction->theToken);
 
         Parser_AddInstructionViaToken(pparser, FIELD, &(pparser->theNextToken), NULL );
         Parser_Match(pparser);

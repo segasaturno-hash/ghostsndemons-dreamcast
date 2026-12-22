@@ -62,7 +62,7 @@ extern void *__real_calloc(size_t a, size_t b);
 void *__wrap_malloc(size_t n)
 {
     void *p = __real_malloc(n);
-    if(!p && n) printf("[memoria] malloc(%u) FALLA\n", (unsigned)n);
+    if(!p && n) printf("[memoria] malloc(%u) FALLA desde %p\n", (unsigned)n, __builtin_return_address(0));
     return p;
 }
 void *__wrap_calloc(size_t a, size_t b)
