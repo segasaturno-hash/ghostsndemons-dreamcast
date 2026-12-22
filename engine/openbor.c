@@ -13600,6 +13600,9 @@ void load_level(char *filename)
 #endif
 
     printf("Level Loading:   '%s'\n", filename);
+#ifdef DC
+    { extern void dc_samp_dump(void); dc_samp_dump(); }     /* lo de antes de la carga (arranque, modelos de models.txt) */
+#endif
 
 
 
@@ -14824,6 +14827,9 @@ void load_level(char *filename)
     }
 #endif
     printf("Level Loaded:    '%s'\n", level->name);
+#ifdef DC
+    { extern void dc_samp_dump(void); dc_samp_dump(); }     /* perfil por muestreo: la carga, aparte del juego */
+#endif
     totalram = getSystemRam(BYTES);
     freeram = getFreeRam(BYTES);
     usedram = getUsedRam(BYTES);
@@ -31434,6 +31440,25 @@ void startup()
         printf("Disabled\n");
     }
     DCSTAGE("tras pak");
+#ifdef DC
+    {
+        /* disco de juego (sin ninguna bandera de prueba): la consola serie se apaga. Cada printf sale por el puerto serie
+           caracter a caracter (en el muestreo _scif_write es un 10 % de una carga) y en la consola de verdad nadie lo lee.
+           Los discos de prueba (cualquier bandera de estas, o data/dclog.txt) siguen sacando la traza.
+           OJO: tiene que ir DESPUES de pak_init (antes, testpackfile construye el indice de nombres vacio). */
+        static const char *const dc_logflags[] = { "data/dclog.txt", "data/dcdebug.txt", "data/dcprof.txt", "data/dcsamp.txt",
+            "data/dcmoves.txt", "data/dcauto.txt", "data/dcdump.txt", "data/dcboot.txt", "data/dcmenu.txt", "data/dcset.txt" };
+        int dc_k, dc_log = 0;
+        for(dc_k = 0; dc_k < (int)(sizeof(dc_logflags) / sizeof(dc_logflags[0])) && !dc_log; dc_k++)
+            dc_log = testpackfile(dc_logflags[dc_k], packfile) >= 0;
+        if(!dc_log)
+        {
+            extern int dbgio_dev_select(const char *name);
+            printf("[dc] disco de juego: consola serie apagada (data/dclog.txt la mantiene)\n");
+            dbgio_dev_select("null");
+        }
+    }
+#endif
 
 #if PSP
     if(savedata.pspcpuspeed < 0)

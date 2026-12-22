@@ -131,6 +131,8 @@ static void *wd_thread(void *arg)
 #define SAMP_HASH 8192
 static unsigned *samp_pc = NULL;
 static unsigned short *samp_n = NULL;
+static unsigned *samp_rpc = NULL;
+static unsigned short *samp_rn = NULL;
 static volatile unsigned samp_total = 0, samp_other = 0, samp_lost = 0;
 static volatile int samp_on = 0;
 static void samp_irq(irq_t code, irq_context_t *ctx, void *data)
@@ -142,6 +144,14 @@ static void samp_irq(irq_t code, irq_context_t *ctx, void *data)
     if(!samp_on) return;
     samp_total++;
     if(thd_get_current() != wd_main) { samp_other++; return; }      /* hilo de sonido o reposo (el juego espera al video) */
+    /* tambien la direccion de retorno (PR): en las funciones hoja (strlen, malloc...) dice quien las llama */
+    pc = (unsigned)ctx->pr & ~15u;
+    h = ((pc >> 4) * 2654435761u) >> 19;
+    for(k = 0; k < 24; k++, h = (h + 1) & (SAMP_HASH - 1))
+    {
+        if(samp_rpc[h] == pc) { if(samp_rn[h] < 65535) samp_rn[h]++; break; }
+        if(!samp_rpc[h]) { samp_rpc[h] = pc; samp_rn[h] = 1; break; }
+    }
     pc = (unsigned)ctx->pc & ~15u;
     h = ((pc >> 4) * 2654435761u) >> 19;
     for(k = 0; k < 24; k++, h = (h + 1) & (SAMP_HASH - 1))
@@ -155,7 +165,9 @@ void dc_samp_start(void)
 {
     samp_pc = calloc(SAMP_HASH, sizeof(unsigned));
     samp_n = calloc(SAMP_HASH, sizeof(unsigned short));
-    if(!samp_pc || !samp_n) return;
+    samp_rpc = calloc(SAMP_HASH, sizeof(unsigned));
+    samp_rn = calloc(SAMP_HASH, sizeof(unsigned short));
+    if(!samp_pc || !samp_n || !samp_rpc || !samp_rn) { samp_pc = NULL; return; }
     irq_set_handler(EXC_TMU1_TUNI1, samp_irq, NULL);
     timer_prime(TMU1, 997, 1);
     timer_start(TMU1);
@@ -176,6 +188,16 @@ void dc_samp_dump(void)
             if(++col == 10) { printf("\n"); col = 0; }
         }
     if(col) printf("\n");
+    for(i = 0, col = 0; i < SAMP_HASH; i++)
+        if(samp_rpc[i] && samp_rn[i] >= 3)
+        {
+            if(!col) printf("[r]");
+            printf(" %x:%u", samp_rpc[i], (unsigned)samp_rn[i]);
+            if(++col == 10) { printf("\n"); col = 0; }
+        }
+    if(col) printf("\n");
+    memset(samp_rpc, 0, SAMP_HASH * sizeof(unsigned));
+    memset(samp_rn, 0, SAMP_HASH * sizeof(unsigned short));
     printf("[muestreo] fin\n");
     memset(samp_pc, 0, SAMP_HASH * sizeof(unsigned));
     memset(samp_n, 0, SAMP_HASH * sizeof(unsigned short));

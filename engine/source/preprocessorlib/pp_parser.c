@@ -668,15 +668,19 @@ HRESULT pp_parser_readline(pp_parser *self, char *buf, int bufsize)
             break;
         }
 
-        if((total_length + strlen(self->token.theSource)) > bufsize)
+        {
+        /* (DC) igual que el original, sin recorrer el bufer entero en cada token (strcat) */
+        int tl = (int)strlen(self->token.theSource);
+        if((total_length + tl) > bufsize)
         {
             // Prevent buffer overflow
             pp_error(self, "length of macro or message contents is too long; must be <= %i characters", bufsize);
             return E_FAIL;
         }
 
-        strcat(buf, self->token.theSource);
-        total_length += strlen(self->token.theSource);
+        memcpy(buf + total_length - 1, self->token.theSource, tl + 1);
+        total_length += tl;
+        }
         if(FAILED(pp_parser_lex_token(self, false)))
         {
             return E_FAIL;
@@ -700,6 +704,11 @@ HRESULT pp_parser_stringify(pp_parser *self)
                   self->token.theTextPosition, 0);
     pp_parser_init(&parser, self->ctx, self->filename, contents, lexerPosition);
 
+    /* (DC) lo mismo que el original pero llevando la longitud: antes cada caracter era un strncat + strlen de toda la
+       cadena (cuadratico; salia arriba en el perfil de carga de los modelos con muchos @cmd) */
+    {
+    size_t len = strlen(self->token.theSource);
+    char *dst = self->token.theSource;
     while((token = pp_parser_emit_token(&parser)) && token->theType != PP_TOKEN_EOF)
     {
         char *source = token->theSource;
@@ -708,19 +717,20 @@ HRESULT pp_parser_stringify(pp_parser *self)
         {
             if(*source == '"')
             {
-                strncat(self->token.theSource, "\\\"", 2);
+                dst[len++] = '\\'; dst[len++] = '"';
                 in_string = !in_string;
             }
             else if(*source == '\\' && in_string)
             {
-                strncat(self->token.theSource, "\\\\", 2);
+                dst[len++] = '\\'; dst[len++] = '\\';
             }
             else
             {
-                strncat(self->token.theSource, source, 1);
+                dst[len++] = *source;
             }
+            dst[len] = '\0';
 
-            if(strlen(self->token.theSource) + 2 > MAX_TOKEN_LENGTH)
+            if(len + 2 > MAX_TOKEN_LENGTH)
             {
                 return pp_error(self, "sequence is too long to stringify");
             }
@@ -729,7 +739,9 @@ HRESULT pp_parser_stringify(pp_parser *self)
         }
     }
 
-    strncat(self->token.theSource, "\"", 1);
+    dst[len++] = '"';
+    dst[len] = '\0';
+    }
     return S_OK;
 }
 

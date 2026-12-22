@@ -25,6 +25,23 @@
 #undef printf
 #endif
 
+#ifdef DC
+/* (DC) el analizador prueba cada caracter contra decenas de literales con strncmp (llamada a la libreria cada vez): era
+   lo mas caro de cargar un modelo con scripts. Misma comparacion, en linea (el compilador la reduce a 1-3 comparaciones
+   de caracteres porque el literal y n son constantes). */
+static inline __attribute__((always_inline)) int pp_fast_ncmp(const char *a, const char *b, size_t n)
+{
+    while(n--)
+    {
+        if(*a != *b) return (unsigned char)*a - (unsigned char)*b;
+        if(!*a) return 0;
+        a++; b++;
+    }
+    return 0;
+}
+#define strncmp(a, b, n) pp_fast_ncmp((a), (b), (n))
+#endif
+
 //MACROS
 /******************************************************************************
 *  CONSUMECHARACTER -- This macro inserts code to remove a character from the
