@@ -137,7 +137,19 @@ void dc_layers_reset(void)
     layers = NULL;
     nlayers = 0;
     ntiles = 0;
-    memset(atlas_kind, 0xFF, sizeof(atlas_kind));   /* las atlas ya reservadas se reutilizan en el modo que toque */
+    /* las atlas se devuelven a la VRAM al acabar el nivel. Antes se guardaban para reutilizarlas y la VRAM se quedaba
+       ocupada con el maximo de capas visto en toda la partida: al llegar al jefe final tras jugar las fases anteriores
+       no cabian 3 paginas de su paquete de sprites (caian a la ruta lenta). Cada nivel pide solo las que usa. */
+    if(natlas > 0)
+    {
+        int a;
+        pvr_wait_render_done();
+        for(a = 0; a < natlas; a++)
+            if(atlas[a]) { pvr_mem_free(atlas[a]); atlas[a] = NULL; }
+        printf("[dclayers] %d atlas devueltas: VRAM libre %d KB\n", natlas, (int)(pvr_mem_available() / 1024));
+        natlas = 0;
+    }
+    memset(atlas_kind, 0xFF, sizeof(atlas_kind));
     memset(atlas_fill, 0, sizeof(atlas_fill));
     cur_atlas[0] = cur_atlas[1] = -1;
     dc_spr_flush_cache();          /* VRAM libre para las capas del nivel siguiente */

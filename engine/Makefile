@@ -688,7 +688,7 @@ endif
 
 
 ifdef BUILD_DC
-LIBS           += -ltremor -Wl,--wrap=cdrom_read_toc,--wrap=fs_open,--wrap=fs_read,--wrap=fs_seek,--wrap=fs_tell,--wrap=fs_close,--wrap=malloc,--wrap=calloc
+LIBS           += -ltremor -Wl,--wrap=cdrom_read_toc,--wrap=fs_open,--wrap=fs_read,--wrap=fs_seek,--wrap=fs_tell,--wrap=fs_close,--wrap=malloc,--wrap=calloc,--wrap=arch_exit,--wrap=arch_abort,--wrap=arch_menu,--wrap=abort,--wrap=exit
 endif
 
 

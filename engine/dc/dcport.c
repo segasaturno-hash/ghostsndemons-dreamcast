@@ -73,6 +73,29 @@ void *__wrap_calloc(size_t a, size_t b)
 }
 
 
+/* diagnostico de salidas: cuando el motor o KOS salen a la BIOS (exit, abort, assert, excepcion) el emulador se cierra y
+   el ultimo mensaje no llega a leerse. Aqui se dice quien pide la salida y se esperan 10 s antes de dejarla seguir. */
+extern void timer_spin_sleep(int ms);
+extern void __real_arch_exit(void);
+extern void __real_arch_abort(void);
+extern void __real_arch_menu(void);
+extern void __real_abort(void);
+extern void __real_exit(int c);
+static int dc_exit_seen = 0;
+int dc_exit_wait = 0;       /* solo en discos de pruebas (data/dcdebug.txt): en el juego normal se sale sin esperar */
+static void dc_exit_note(const char *who, void *ra)
+{
+    if(dc_exit_seen) return;
+    dc_exit_seen = 1;
+    printf("\n[salida] %s pedido desde %p (resolver con sh-elf-addr2line)\n", who, ra);
+    if(dc_exit_wait) timer_spin_sleep(10000);
+}
+void __wrap_arch_exit(void)  { dc_exit_note("arch_exit", __builtin_return_address(0)); __real_arch_exit(); }
+void __wrap_arch_abort(void) { dc_exit_note("arch_abort", __builtin_return_address(0)); __real_arch_abort(); }
+void __wrap_arch_menu(void)  { dc_exit_note("arch_menu", __builtin_return_address(0)); __real_arch_menu(); }
+void __wrap_abort(void)      { dc_exit_note("abort", __builtin_return_address(0)); __real_abort(); for(;;); }
+void __wrap_exit(int c)      { dc_exit_note("exit", __builtin_return_address(0)); __real_exit(c); for(;;); }
+
 /* vigilante de cuelgues: si el bucle del juego no avanza en 3 s, imprime donde esta parado el hilo principal
    (pc, pr, estado y direcciones de codigo de la pila) para resolverlo con sh-elf-addr2line */
 #include <kos/thread.h>

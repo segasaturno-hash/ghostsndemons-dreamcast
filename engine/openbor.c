@@ -8199,6 +8199,12 @@ static s_model *load_cached_model_real(char *name, char *owner, char unload)
                     extern long compat_model_cost_name(const char *name);
                     long need = compat_model_cost_name(value) + 500L * 1024L;
                     if(need < 1000L * 1024L) need = 1000L * 1024L;
+                    /* un jefe grande (azazB1: 312 @cmd) arrastra una docena de enemigos enteros (aramera, azazH, apeb,
+                       zombie, coff, ghost...): con 1-2 MB "libres" hechos migas se cargaban todos y el propio jefe ya no
+                       cabia (fallo de listas al cargar st7boss tras jugar la cadena). Los grandes que arrastra un modelo
+                       grande se dejan para cuando aparezcan si no quedan 2,5 MB. */
+                    if(compat_model_cost_name(value) >= 300L * 1024L && compat_model_cost_name(name) >= 1000L * 1024L &&
+                       need < 2500L * 1024L) need = 2500L * 1024L;
                     /* Arthur arrastra en el arranque 'dream' (el sueno al quedarse quieto, 520 KB) y 'abbys' (el abismo
                        de st7, con efreetpl y platv: 850 KB). Quedaban residentes todo el juego (1,4 MB) y al jefe final,
                        tras jugar las fases anteriores, ya no le cabia 'aramera'. Se cargan cuando aparecen y se van al
@@ -35019,6 +35025,10 @@ void openborMain(int argc, char **argv)
             healthcheat = 1;
             livescheat = 1;
             printf("[depuracion] salud y vidas infinitas (data/dcdebug.txt)\n");
+            {
+                extern int dc_exit_wait;
+                dc_exit_wait = 1;       /* en discos de pruebas: espera 10 s antes de salir a la BIOS para poder leer por que */
+            }
         }
     }
 #endif
