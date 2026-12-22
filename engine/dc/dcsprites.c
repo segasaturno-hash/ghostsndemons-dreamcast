@@ -775,7 +775,13 @@ static void nat_load(const char *packname)
     {
         nat_page_t *p = &nat_pages[i];
         unsigned a = pvr_mem_available(), done = 0;
-        pvr_ptr_t tex = pvr_mem_malloc(p->bytes);
+        pvr_ptr_t tex;
+        if(p->w > 1024 || p->h > 1024)
+        {
+            printf("[nativo] pagina %d de %dx%d: el PVR no la admite, sus sprites van por la ruta antigua\n", i, p->w, p->h);
+            continue;
+        }
+        tex = pvr_mem_malloc(p->bytes);
         nat_vram += a - pvr_mem_available();
         if(!tex) { printf("[nativo] sin VRAM para la pagina %d\n", i); continue; }
         seekpackfile(h, p->off, SEEK_SET);
@@ -1524,6 +1530,9 @@ static void emit_one_sprite(int x, int y, s_sprite *s, s_drawmethod *dm, int fla
     nf = nat_on == 1 ? nat_lookup(s) : NULL;
     nf0 = nf;
     stub = nat_last_stub;
+    /* pagina que el PVR no admite (mas de 1024 de lado: el texto de los creditos de end3) o que no cupo en VRAM:
+       el sprite va por la ruta antigua / software con sus pixeles de verdad */
+    if(nf && (!nat_te[nf->page].used || nat_te[nf->page].tw > 1024 || nat_te[nf->page].th > 1024)) nf = NULL;
     if(nf)
     {
         bank = nat_bank_for(nf, pal, fill, mode == 5);
@@ -1632,7 +1641,8 @@ void dc_spr_emit_sprite(int x, int y, int z, int sortid, void *sprite, void *dra
     (void)sortid;
     if(!s) return;
     flush_layers(z, 0);
-    if(flag && (dm->water.watermode || s->mask))
+    /* mas de 1024 de lado no cabe en ninguna textura del PVR (el rollo de creditos de end3, 416 x ~3000): por software */
+    if((flag && (dm->water.watermode || s->mask)) || s->width > 1024 || s->height > 1024)
     {
         software_fallback_sprite(x, y, s, dm);
         return;
@@ -1850,6 +1860,20 @@ void dc_spr_draw_list(int list, float scale, float sx0, float sy0, float bright)
                 printf("[quad grande] cmd %d area %.0f modo %d texturizado %d fmt %d col %06X banco %d x %.0f..%.0f y %.0f..%.0f\n", i, ar,
                        c->mode, c->textured, c->t ? (c->t->fmt & 3) : -1, c->col, c->bank, c->x[0], c->x[1], c->y[0], c->y[2]);
             }
+        }
+        /* textura imposible para el PVR (lado que no es potencia de 2, o mayor de 1024): KOS abortaba el juego entero
+           (final end3 de la dificultad normal). No se dibuja y se avisa una vez. */
+        if(c->textured && (!c->t || c->t->tw < 8 || c->t->th < 8 || c->t->tw > 1024 || c->t->th > 1024 ||
+                           (c->t->tw & (c->t->tw - 1)) || (c->t->th & (c->t->th - 1))))
+        {
+            static int bad_warn = 0;
+            if(bad_warn < 5)
+            {
+                bad_warn++;
+                printf("[textura] descartada: %dx%d fmt %d (quad x %.0f..%.0f y %.0f..%.0f)\n", c->t ? c->t->tw : -1,
+                       c->t ? c->t->th : -1, c->t ? c->t->fmt : -1, c->x[0], c->x[1], c->y[0], c->y[2]);
+            }
+            continue;
         }
         fc.polys++;
         fc.area += (unsigned)(fabsf((c->x[1] - c->x[0]) * (c->y[2] - c->y[0])) * scale * scale);
