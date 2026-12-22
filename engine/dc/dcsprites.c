@@ -1671,6 +1671,10 @@ static void emit_one_sprite(int x, int y, s_sprite *s, s_drawmethod *dm, int fla
         c->t = t;
         c->bank = nf ? bank : -1;
         c->point = nf ? half : (t->half && dc_prep_point);
+        /* sprite ampliado por el juego (el caballo de los finales va a escala 2x): sin filtro en TODOS sus fotogramas.
+           Si no, los guardados a la mitad salian nitidos y los enteros suavizados, y al alternarse la animacion
+           "palpitaba". El motor original amplia sin filtro. */
+        if(zx > 1.0f || zy > 1.0f) c->point = 1;
         c->x[0] = l; c->y[0] = tp; c->u[0] = u0; c->v[0] = v0;
         c->x[1] = r; c->y[1] = tp; c->u[1] = uw; c->v[1] = v0;
         c->x[2] = l; c->y[2] = b;  c->u[2] = u0; c->v[2] = vh;
