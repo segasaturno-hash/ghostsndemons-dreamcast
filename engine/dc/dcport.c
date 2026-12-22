@@ -122,6 +122,67 @@ static void *wd_thread(void *arg)
     }
     return NULL;
 }
+/* perfilador por muestreo (solo con data/dcsamp.txt): el temporizador TMU1 interrumpe ~1000 veces por segundo y anota
+   en que direccion estaba el hilo del juego. No toca el codigo medido (los contadores de dcprof leen el reloj dos veces
+   por entidad y fase, y con 130 entidades eso doblaba la logica). El volcado sale con el de cuadros cada 30 s; se
+   resuelve por funciones con dcwork/samp.py. */
+#include <arch/irq.h>
+#include <arch/timer.h>
+#define SAMP_HASH 8192
+static unsigned *samp_pc = NULL;
+static unsigned short *samp_n = NULL;
+static volatile unsigned samp_total = 0, samp_other = 0, samp_lost = 0;
+static volatile int samp_on = 0;
+static void samp_irq(irq_t code, irq_context_t *ctx, void *data)
+{
+    unsigned pc, h;
+    int k;
+    (void)code; (void)data;
+    timer_clear(TMU1);
+    if(!samp_on) return;
+    samp_total++;
+    if(thd_get_current() != wd_main) { samp_other++; return; }      /* hilo de sonido o reposo (el juego espera al video) */
+    pc = (unsigned)ctx->pc & ~15u;
+    h = ((pc >> 4) * 2654435761u) >> 19;
+    for(k = 0; k < 24; k++, h = (h + 1) & (SAMP_HASH - 1))
+    {
+        if(samp_pc[h] == pc) { if(samp_n[h] < 65535) samp_n[h]++; return; }
+        if(!samp_pc[h]) { samp_pc[h] = pc; samp_n[h] = 1; return; }
+    }
+    samp_lost++;
+}
+void dc_samp_start(void)
+{
+    samp_pc = calloc(SAMP_HASH, sizeof(unsigned));
+    samp_n = calloc(SAMP_HASH, sizeof(unsigned short));
+    if(!samp_pc || !samp_n) return;
+    irq_set_handler(EXC_TMU1_TUNI1, samp_irq, NULL);
+    timer_prime(TMU1, 997, 1);
+    timer_start(TMU1);
+    samp_on = 1;
+    printf("[muestreo] activo: 997 muestras por segundo\n");
+}
+void dc_samp_dump(void)
+{
+    int i, col = 0;
+    if(!samp_pc || !samp_n) return;
+    samp_on = 0;
+    printf("[muestreo] total %u, fuera del hilo del juego (reposo o sonido) %u, sin sitio %u\n", samp_total, samp_other, samp_lost);
+    for(i = 0; i < SAMP_HASH; i++)
+        if(samp_pc[i] && samp_n[i] >= 3)
+        {
+            if(!col) printf("[m]");
+            printf(" %x:%u", samp_pc[i], (unsigned)samp_n[i]);
+            if(++col == 10) { printf("\n"); col = 0; }
+        }
+    if(col) printf("\n");
+    printf("[muestreo] fin\n");
+    memset(samp_pc, 0, SAMP_HASH * sizeof(unsigned));
+    memset(samp_n, 0, SAMP_HASH * sizeof(unsigned short));
+    samp_total = samp_other = samp_lost = 0;
+    samp_on = 1;
+}
+
 void dc_watchdog_start(void)
 {
     wd_main = thd_get_current();

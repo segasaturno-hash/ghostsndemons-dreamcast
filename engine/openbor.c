@@ -17646,6 +17646,14 @@ static float plat_bx0[PLAT_MAX], plat_bx1[PLAT_MAX], plat_bz0[PLAT_MAX], plat_bz
 static int plat_n = 0, plat_over = 0, plat_emax = -1;
 static u32 plat_stamp = 0xFFFFFFFFu;
 static struct { s_model *m; signed char v; } plat_cap[512];
+#define PLAT_NB    64       /* cubos de 128 px en x; el cubo PLAT_NB es "fuera del rango" */
+#define PLAT_BCAP  48
+#define PLAT_IDENT 1024
+static short plat_bk[PLAT_NB + 1][PLAT_BCAP];
+static short plat_bk_n[PLAT_NB + 1];
+static short plat_ident[PLAT_IDENT];    /* 0, 1, 2...: recorrido completo */
+static float plat_bk_x0 = 0;
+static int plat_bk_ok = 0, plat_qn = 0, plat_ident_ok = 0;
 
 static int plat_model_cap(s_model *m)
 {
@@ -17672,6 +17680,11 @@ static void plat_refresh(void)
 {
     int i;
     if(plat_stamp == (u32)time && plat_emax == ent_max) return;
+    if(!plat_ident_ok)
+    {
+        plat_ident_ok = 1;
+        for(i = 0; i < PLAT_IDENT; i++) plat_ident[i] = (short)i;
+    }
     plat_stamp = (u32)time;
     plat_emax = ent_max;
     plat_n = 0;
@@ -17697,13 +17710,63 @@ static void plat_refresh(void)
             plat_list[plat_n++] = e;
         }
     }
+    /* cubos en x (128 px): cada consulta mira solo las plataformas de su cubo, en el mismo orden que la lista (la primera
+       que cumple sigue siendo la misma). st4a tiene 49 plataformas y 130 entidades preguntando varias veces por tick. */
+    plat_bk_ok = 0;
+    if(!plat_over && plat_n > 6)
+    {
+        float mn = 1e9f;
+        int k, bad = 0;
+        for(i = 0; i < plat_n; i++) if(plat_bx0[i] > -1e8f && plat_bx0[i] < mn) mn = plat_bx0[i];
+        plat_bk_x0 = mn;
+        memset(plat_bk_n, 0, sizeof(plat_bk_n));
+        for(i = 0; i < plat_n && !bad; i++)
+        {
+            int a = 0, b = PLAT_NB;         /* sin caja conocida: en todos los cubos y en el de "fuera" */
+            if(plat_bx0[i] > -1e8f)
+            {
+                float fa = (plat_bx0[i] - mn) * (1.0f / 128.0f), fb = (plat_bx1[i] - mn) * (1.0f / 128.0f);
+                a = fa < 0 ? 0 : (fa >= PLAT_NB ? PLAT_NB : (int)fa);
+                b = fb < 0 ? 0 : (fb >= PLAT_NB ? PLAT_NB : (int)fb);
+            }
+            for(k = a; k <= b; k++)
+            {
+                if(plat_bk_n[k] >= PLAT_BCAP) { bad = 1; break; }
+                plat_bk[k][plat_bk_n[k]++] = (short)i;
+            }
+        }
+        plat_bk_ok = !bad;
+    }
+}
+/* lista de indices de plataforma candidatos para la posicion x (deja la cuenta en plat_qn) */
+static const short *plat_query(float x)
+{
+    plat_refresh();
+    if(plat_over) { plat_qn = ent_max < PLAT_IDENT ? ent_max : PLAT_IDENT; return plat_ident; }
+    if(plat_bk_ok)
+    {
+        float f = (x - plat_bk_x0) * (1.0f / 128.0f);
+        int k = (f >= 0 && f < PLAT_NB) ? (int)f : PLAT_NB;
+        plat_qn = plat_bk_n[k];
+        return plat_bk[k];
+    }
+    plat_qn = plat_n;
+    return plat_ident;
+}
+/* prueba de los cubos (data/dcplatchk.txt): cada consulta se repite con el recorrido completo y se compara */
+unsigned plat_chk_n = 0, plat_chk_bad = 0;
+static int plat_selfcheck(void)
+{
+    static int v = -1;
+    if(v < 0) v = testpackfile("data/dcplatchk.txt", packfile) >= 0;
+    return v;
 }
 /* con demasiadas plataformas (no deberia pasar) se vuelve al recorrido completo */
-#define PLN()  (plat_refresh(), plat_over ? ent_max : plat_n)
+#define PLFOR(i, x) for(const short *pp_ = plat_query(x), *pe_ = pp_ + plat_qn; pp_ < pe_ && ((i) = *pp_, 1); pp_++)
 #define PL(i)  (plat_over ? ent_list[i] : plat_list[i])
 #define PLNEAR(i, x, z) (plat_over || ((x) > plat_bx0[i] && (x) < plat_bx1[i] && (z) > plat_bz0[i] && (z) < plat_bz1[i]))
 #else
-#define PLN()  ent_max
+#define PLFOR(i, x) for((i) = 0; (i) < ent_max; (i)++)
 #define PL(i)  ent_list[i]
 #define PLNEAR(i, x, z) 1
 #endif
@@ -17719,7 +17782,7 @@ entity *check_platform_between(float x, float z, float amin, float amax, entity 
         return NULL;
     }
 
-    for(i = 0; i < PLN(); i++)
+    PLFOR(i, x)
     {
         if(PL(i)->exists && PLNEAR(i, x, z) && testplatform(PL(i), x, z, exclude) )
         {
@@ -17747,7 +17810,7 @@ entity *check_platform_above(float x, float z, float a, entity *exclude)
 
     mina = 9999999;
     ind = -1;
-    for(i = 0; i < PLN(); i++)
+    PLFOR(i, x)
     {
         if(PL(i)->exists && PLNEAR(i, x, z) && testplatform(PL(i), x, z, exclude) )
         {
@@ -17776,7 +17839,7 @@ entity *check_platform_below(float x, float z, float a, entity *exclude)
 
     maxa = MIN_INT;
     ind = -1;
-    for(i = 0; i < PLN(); i++)
+    PLFOR(i, x)
     {
         if(PL(i)->exists && PLNEAR(i, x, z) && testplatform(PL(i), x, z, exclude) )
         {
@@ -17813,7 +17876,7 @@ entity *check_platform_above_entity(entity *e)
 
     mina = 9999999;
     ind = -1;
-    for(i = 0; i < PLN(); i++)
+    PLFOR(i, e->position.x)
     {
         if(PL(i)->exists && PLNEAR(i, e->position.x, e->position.z) && testplatform(PL(i), e->position.x, e->position.z, e) )
         {
@@ -17841,7 +17904,7 @@ entity *check_platform_below_entity(entity *e)
 
     maxa = MIN_INT;
     ind = -1;
-    for(i = 0; i < PLN(); i++)
+    PLFOR(i, e->position.x)
     {
         if(PL(i)->exists && PLNEAR(i, e->position.x, e->position.z) && testplatform(PL(i), e->position.x, e->position.z, e) )
         {
@@ -17857,6 +17920,24 @@ entity *check_platform_below_entity(entity *e)
             }
         }
     }
+#ifdef DC
+    if(plat_selfcheck())
+    {
+        /* prueba (data/dcplatchk.txt): el mismo calculo recorriendo TODAS las plataformas tiene que dar lo mismo */
+        float maxb = MIN_INT;
+        int ind2 = -1, n = plat_over ? ent_max : plat_n;
+        plat_chk_n++;
+        for(i = 0; i < n; i++)
+            if(PL(i)->exists && PLNEAR(i, e->position.x, e->position.z) && testplatform(PL(i), e->position.x, e->position.z, e))
+            {
+                plat = PL(i);
+                a = plat->position.y + plat->animation->platform[plat->animpos][7];
+                if(a < e->position.y + 4 && plat->position.y <= e->position.y && a > maxb) { maxb = a; ind2 = i; }
+            }
+        if(ind2 != ind && plat_chk_bad++ < 10)
+            printf("[plat] DISCREPANCIA bajo entidad %s x %.1f z %.1f: cubos %d, completo %d\n", e->modeldata.name, e->position.x, e->position.z, ind, ind2);
+    }
+#endif
     return (ind >= 0) ? PL(ind) : NULL;
 }
 
@@ -17869,13 +17950,36 @@ entity *check_platform(float x, float z, entity *exclude)
         return NULL;
     }
 
-    for(i = 0; i < PLN(); i++)
+    PLFOR(i, x)
     {
         if(PL(i)->exists && PLNEAR(i, x, z) && testplatform(PL(i), x, z, exclude))
         {
+#ifdef DC
+            if(plat_selfcheck())
+            {
+                int k, n = plat_over ? ent_max : plat_n, first = -1;
+                plat_chk_n++;
+                for(k = 0; k < n; k++)
+                    if(PL(k)->exists && PLNEAR(k, x, z) && testplatform(PL(k), x, z, exclude)) { first = k; break; }
+                if(first != i && plat_chk_bad++ < 10) printf("[plat] DISCREPANCIA en x %.1f z %.1f: cubos %d, completo %d\n", x, z, i, first);
+            }
+#endif
             return PL(i);
         }
     }
+#ifdef DC
+    if(plat_selfcheck())
+    {
+        int k, n = plat_over ? ent_max : plat_n;
+        plat_chk_n++;
+        for(k = 0; k < n; k++)
+            if(PL(k)->exists && PLNEAR(k, x, z) && testplatform(PL(k), x, z, exclude))
+            {
+                if(plat_chk_bad++ < 10) printf("[plat] DISCREPANCIA en x %.1f z %.1f: cubos ninguna, completo %d\n", x, z, k);
+                break;
+            }
+    }
+#endif
     return NULL;
 }
 
@@ -18083,11 +18187,13 @@ void do_attack(entity *e)
     {
 
         // if #0
+        /* (DC) el filtro por tipo va primero: casi todas las parejas se descartan ahi (son lecturas sin efectos, el
+           resultado es el mismo) */
         if( ent_list[i]->exists &&
+                (ent_list[i]->modeldata.type & them) &&
                 !ent_list[i]->dead && // dont hit the dead
                 (ent_list[i]->invincible != 1 || attack->attack_type == ATK_ITEM) && // so invincible people can get items
                 !(current_anim->attackone > 0 && e->lasthit && ent_list[i] != e->lasthit) &&
-                (ent_list[i]->modeldata.type & them) &&
                 ent_list[i]->pain_time < time && //(ent_list[i]->pain_time<time || current_anim->fastattack) &&
                 ent_list[i]->takedamage &&
                 ent_list[i]->hit_by_attack_id != current_attack_id &&
@@ -29248,6 +29354,7 @@ void update_scroller()
                 {
                     next = time + GAME_SPEED * 30;
                     dc_frame_dump("salto, cada 30 s");
+                    if(plat_chk_n) printf("[plat] comprobaciones %u, discrepancias %u\n", plat_chk_n, plat_chk_bad);
                 }
             }
         }
@@ -34999,6 +35106,7 @@ void openborMain(int argc, char **argv)
     /* medida (solo bajo peticion): data/dcauto.txt (piloto automatico) o data/dcprof.txt activan los contadores */
     dc_profile = testpackfile("data/dcprof.txt", packfile) >= 0;
     { extern void dc_watchdog_start(void); dc_watchdog_start(); }
+    if(testpackfile("data/dcsamp.txt", packfile) >= 0) { extern void dc_samp_start(void); dc_samp_start(); }
     /* compat-boot (pruebas): data/dcboot.txt = nivel en que empezar (p. ej. data/levels/st1.txt).
        Sin logo, intro, menu ni mapa: se entra directamente en esa fase. */
     {

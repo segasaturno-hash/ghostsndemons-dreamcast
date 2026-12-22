@@ -1234,6 +1234,7 @@ void dc_frame_dump(const char *why)
     }
     if(slow_lost) printf("   (%d cuadros lentos anteriores no mostrados)\n", slow_lost);
     nslow = slow_lost = 0;
+    { extern void dc_samp_dump(void); dc_samp_dump(); }
     st_frames = st_over = st_max_us = st_max_frame = st_nat = st_conv = st_conv_us = st_conv_kb = st_conv_max_us = 0;
     st_scr = st_fb_nomap = st_fb_fill8 = st_fb_over = st_writes = st_wait_max = st_entries_max = 0;
     st_late = st_late_us = st_soft = 0;
