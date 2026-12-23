@@ -17,7 +17,7 @@ y escribe los sectores en JavaScript (disco.js), que hace lo mismo que escribe_c
 import sys, os, struct, time, argparse
 
 S = 2048
-CD_SECTORES = 359844          # CD-R de 80 minutos / 700 MB
+CD_SECTORES = 332844          # CD-R de 74 minutos / 650 MB: asi cabe tambien en los de 80 / 700
 LBA_CDI = 11702               # donde empieza la pista de datos en un CDI de audio+datos
 LBA_GDI = 45000               # zona de alta densidad de un GD-ROM
 VOLUMEN = 'GND'
@@ -114,7 +114,7 @@ def texto_gdi():
 
 
 def relleno_cdi(tams, libre_mb):
-    """sectores de relleno para que los datos acaben a libre_mb MB del borde de un CD de 80 minutos"""
+    """sectores de relleno para que los datos acaben a libre_mb MB del borde de un CD de 74 minutos"""
     usados = 21 + sum((t + S - 1) // S for t in tams)
     return CD_SECTORES - libre_mb * 1024 * 1024 // S - LBA_CDI - usados
 
@@ -283,7 +283,7 @@ def cdi(pak, dc, out, libre_mb, sin_relleno):
     datos = [('1ST_READ.BIN', os.path.join(dc, '1ST_READ_CDI.BIN')), ('BOR.PAK', pak)]
     relleno = 0 if sin_relleno else relleno_cdi([os.path.getsize(p) for _, p in datos], libre_mb)
     if relleno < 0:
-        raise SystemExit('el juego no cabe en un CD de 80 minutos dejando %d MB libres' % libre_mb)
+        raise SystemExit('el juego no cabe en un CD de 74 minutos dejando %d MB libres' % libre_mb)
     g, total = sectores_iso(open(os.path.join(dc, 'IP_CDI.BIN'), 'rb').read(), datos, LBA_CDI, relleno)
     print('datos %d MB + relleno %d MB; el disco se ocupa hasta %d de %d MB (libres %d MB)' % (
         (total - relleno) * S >> 20, relleno * S >> 20, (LBA_CDI + total) * S >> 20, CD_SECTORES * S >> 20,
@@ -296,7 +296,7 @@ def cdi(pak, dc, out, libre_mb, sin_relleno):
 if __name__ == '__main__':
     ap = argparse.ArgumentParser()
     ap.add_argument('formato', choices=('gdi', 'cdi')); ap.add_argument('pak'); ap.add_argument('dc'); ap.add_argument('salida')
-    ap.add_argument('--libre', type=int, default=16)
+    ap.add_argument('--libre', type=int, default=10)
     ap.add_argument('--sin-relleno', action='store_true')
     ap.add_argument('--fecha', help='AAAAMMDDhhmmss, para repetir una imagen byte a byte')
     a = ap.parse_args()

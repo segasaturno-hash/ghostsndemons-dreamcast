@@ -138,7 +138,8 @@ part of stage 4, with 130, from 47 to 58-59.
   with no CPU cost. Long ones are streamed.
 - **Music** is read ahead by a separate thread, so it no longer stutters when the disc is busy.
 - **Each model's files sit together on the disc**, so they are read in one go. On a CD-R the game is
-  placed at the outer edge, where the drive reads faster, with 16 MB left free at the very rim.
+  placed towards the outer edge, where the drive reads faster. The image is sized for a 74-minute / 650 MB
+  CD-R with 10 MB left free, so it fits on any CD-R, 650 or 700 MB.
 
 #### 6. The disc maker
 
@@ -326,7 +327,8 @@ más cargado de la fase 4, con 130, de 47 a 58-59.
   reproduce la AICA sin gastar procesador. Los largos van por flujo.
 - **La música** la lee por adelantado un hilo aparte, y ya no se entrecorta cuando el lector está ocupado.
 - **Los ficheros de cada modelo van juntos en el disco**, para leerlos de una vez. En CD-R el juego se
-  coloca en el borde exterior, donde el lector lee más rápido, dejando 16 MB libres en el filo.
+  coloca hacia el borde exterior, donde el lector lee más rápido. La imagen está medida para un CD-R de
+  74 minutos / 650 MB dejando 10 MB libres, así que cabe en cualquier CD-R, de 650 o de 700 MB.
 
 #### 6. El generador de discos
 

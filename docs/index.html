@@ -78,7 +78,7 @@
   <section id="p3">
     <div class="num">3</div>
     <h2 data-t="h3">A jugar</h2>
-    <p data-t="p3cdi"><b>CDI:</b> grábalo en un CD-R con ImgBurn o DiscJuggler, a la velocidad más baja que deje tu grabadora.</p>
+    <p data-t="p3cdi"><b>CDI:</b> grábalo en un CD-R con ImgBurn o DiscJuggler, a la velocidad más baja que deje tu grabadora. Vale cualquier CD-R, de 650 o de 700 MB.</p>
     <p data-t="p3gdi"><b>GDI:</b> descomprime el ZIP y copia la carpeta a la tarjeta de tu GDEMU o MODE, o abre <i>disc.gdi</i> en el emulador.</p>
   </section>
 
@@ -96,7 +96,7 @@ const T = {
     h1: 'Descarga el juego', p1: "Bájate el juego original de la página de su autor, BonusJZ. Es la versión normal y gratuita: el fichero <b>Ghosts'nDemons.zip</b> (66 MB). No lo descomprimas. La <i>Supporters Edition</i> todavía no vale.",
     b1: 'Ir a la página del juego', h2: 'Crea tu disco', soltar: 'Pulsa aquí y elige el <b>ZIP</b> que has descargado (o arrástralo)',
     fcdi: 'Para grabar en un CD-R', fgdi: 'Para GDEMU, MODE o emulador', crear: 'Crear disco', det: 'Detalles', h3: 'A jugar',
-    p3cdi: '<b>CDI:</b> grábalo en un CD-R con ImgBurn o DiscJuggler, a la velocidad más baja que deje tu grabadora.',
+    p3cdi: '<b>CDI:</b> grábalo en un CD-R con ImgBurn o DiscJuggler, a la velocidad más baja que deje tu grabadora. Vale cualquier CD-R, de 650 o de 700 MB.',
     p3gdi: '<b>GDI:</b> descomprime el ZIP y copia la carpeta a la tarjeta de tu GDEMU o MODE, o abre <i>disc.gdi</i> en el emulador.',
     pie1: 'Juego original de <b>BonusJZ</b> · OpenBOR de Senile Team y el equipo de OpenBOR · base de Dreamcast de SiZiOUS · hecho con KallistiOS',
     pie2: 'Proyecto de aficionados sin ánimo de lucro. Esta página no contiene ni reparte el juego.',
@@ -112,7 +112,7 @@ const T = {
     h1: 'Download the game', p1: "Get the original game from its author's page, BonusJZ. It is the regular, free version: the file <b>Ghosts'nDemons.zip</b> (66 MB). Do not extract it. The <i>Supporters Edition</i> is not supported yet.",
     b1: 'Go to the game page', h2: 'Make your disc', soltar: 'Click here and choose the <b>ZIP</b> you downloaded (or drop it)',
     fcdi: 'To burn on a CD-R', fgdi: 'For GDEMU, MODE or an emulator', crear: 'Make disc', det: 'Details', h3: 'Play',
-    p3cdi: '<b>CDI:</b> burn it to a CD-R with ImgBurn or DiscJuggler, at the lowest speed your burner allows.',
+    p3cdi: '<b>CDI:</b> burn it to a CD-R with ImgBurn or DiscJuggler, at the lowest speed your burner allows. Any CD-R will do, 650 or 700 MB.',
     p3gdi: '<b>GDI:</b> extract the ZIP and copy the folder to your GDEMU or MODE card, or open <i>disc.gdi</i> in an emulator.',
     pie1: 'Original game by <b>BonusJZ</b> · OpenBOR by Senile Team and the OpenBOR Team · Dreamcast base by SiZiOUS · made with KallistiOS',
     pie2: 'Non-commercial fan project. This page does not contain or distribute the game.',
@@ -137,7 +137,7 @@ traduce();
 
 /* ------------------------------------------------ estado ------------------------------------------------ */
 let fichero = null, trabajando = false, worker = null, convertido = false, forzar = false;
-const LIBRE_MB = 16;            // MB que se dejan sin usar al borde del CD
+const LIBRE_MB = 10;            // MB que se dejan sin usar al borde del CD
 function estado(txt, clase) { $('estado').textContent = txt; $('estado').className = clase || ''; }
 function barra(f) { $('barra').style.display = 'block'; $('barra').firstElementChild.style.width = Math.round(f * 100) + '%'; }
 function elige(f) {
