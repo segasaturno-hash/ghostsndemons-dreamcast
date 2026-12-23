@@ -14768,10 +14768,12 @@ void load_level(char *filename)
 
     }
 
+#ifndef DC      /* en DC la musica arranca al final, tras la precarga de modelos (mas abajo) */
     if(musicPath[0])
     {
         music(musicPath, 1, musicOffset);
     }
+#endif
 
     timeleft = level->settime * COUNTER_SPEED;    // Feb 24, 2005 - This line moved here to set custom time
     level->width = level->numpanels * panel_width;
@@ -14824,6 +14826,12 @@ void load_level(char *filename)
         compat_in_levelload = 0;
         printf("Precargados %d modelos: primer tramo spawns 0-%d de %d (libre %ld KB)\n",
                n, compat_seg_next - 1, level->numspawns, compat_free_ram() / 1024);
+    }
+    /* la musica del nivel, cuando ya esta todo cargado: en PC la carga es instantanea y no se nota,
+       aqui sonaba varios segundos sobre la pantalla de carga (y competia por el lector con la precarga) */
+    if(musicPath[0])
+    {
+        music(musicPath, 1, musicOffset);
     }
 #endif
     printf("Level Loaded:    '%s'\n", level->name);
@@ -16572,7 +16580,21 @@ void update_frame(entity *ent, int f)
         self->reactive = 1;
     }
 
+    goto uf_done;
+
 uf_interrupted:
+#ifdef DC
+    /* compat 2397: alli no existia esta interrupcion; tras el script, el motor seguia y aplicaba el flipframe de la
+       animacion EN CURSO (la nueva, si el script la habia cambiado) con el fotograma de esta llamada. El demonio de la
+       presentacion (armint: spawn -> follow10 + updateframe(self,0), las dos con "flipframe 0") depende de ese tercer
+       giro para volar hacia Arthur y golpearle; sin el aterrizaba lejos y Arthur se quedaba sentado. */
+    if(ent->exists && ent->animation && ent->animation->flipframe == f)
+    {
+        ent->direction = !ent->direction;
+    }
+#endif
+
+uf_done:
 
     //important!
     self = tempself;
