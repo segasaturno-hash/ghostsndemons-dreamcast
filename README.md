@@ -8,7 +8,7 @@
 | | | |
 |---|---|---|
 | ![Stage 1](docs/screenshots/stage1.png) | ![Stage 2](docs/screenshots/stage2.png) | ![Stage 2 boss](docs/screenshots/boss2.png) |
-| ![Stage 3](docs/screenshots/stage3.png) | ![Stage 4](docs/screenshots/stage4.png) | ![Stage 4 boss](docs/screenshots/boss4.png) |
+| ![Stage 3](docs/screenshots/stage3.png) | ![Stage 4](docs/screenshots/stage4.png) | ![Stage 5](docs/screenshots/stage5.png) |
 
 *The Dreamcast version running in an emulator / La versión de Dreamcast en un emulador.*
 
