@@ -21,9 +21,12 @@ and the sound.
 **This repository does not contain the game.** You need your own copy, which is free on
 [BonusJZ's page](https://bonusjz.itch.io/ghostsn-demons).
 
-> **Beta — testers wanted.** The game runs from start to finish in emulators, but it has not been tested
-> in depth on real Dreamcast hardware. If you play it, please open an issue with what you found (console
-> or emulator, how you loaded it, and what happened).
+A project from **[segasaturno.com](https://www.segasaturno.com)**, the Spanish SEGA Saturn and Dreamcast
+community.
+
+> **Beta — testers wanted.** As far as we know, the game can be played from start to finish, but it has
+> not been tested in depth on real Dreamcast hardware. If you play it, please open an issue with what you
+> found (console or emulator, how you loaded it, and what happened).
 
 ### Make your disc
 
@@ -56,8 +59,8 @@ an old Dingux port.
 
 ### What was done
 
-**Result: the whole game on one disc, about 59-60 frames per second in every stage measured in the
-emulator, with the original data converted automatically from the user's own copy.**
+**Result: the whole game on one disc, with the original data converted automatically from the user's own
+copy. The goal is 59-60 frames per second at almost every moment of every stage.**
 
 #### 1. An engine that could run it
 
@@ -154,6 +157,22 @@ gnd/scripts-prueba test and build scripts
 Building needs KallistiOS 2.2: `source ~/dc/kos/environ.sh; cd engine; make BUILD_DC=1 DC_RELEASE=1`.
 The original OpenBOR readme is in [README-OpenBOR.md](README-OpenBOR.md).
 
+### Disclaimer
+
+This is a fan project, made by hobbyists in their spare time, for the love of the Dreamcast and of this
+series. It is free, it makes no money and it will never be sold. It contains no game data and no material
+from Capcom: each user makes the disc from their own copy of BonusJZ's free fan game.
+
+*Ghosts'n Goblins*, *Ghouls'n Ghosts*, *Makaimura*, Arthur and all related names and characters are
+trademarks and property of **Capcom Co., Ltd.** This project is not affiliated with, endorsed by or
+connected to Capcom, SEGA, BonusJZ, Senile Team or the OpenBOR Team. Those names are used only to say what
+the project is about.
+
+If you hold rights to anything here and want it changed or removed, open an issue or write to us through
+[segasaturno.com](https://www.segasaturno.com) and it will be done straight away.
+
+It is provided as it is, with no warranty of any kind. Use it at your own risk.
+
 ### Credits and licence
 
 - **Ghosts'n Demons:** BonusJZ. All the merit of the game is his.
@@ -183,8 +202,11 @@ sonidos.
 **Este repositorio no contiene el juego.** Necesitas tu propia copia, que es gratuita en la
 [página de BonusJZ](https://bonusjz.itch.io/ghostsn-demons).
 
-> **Beta — se buscan betatesters.** El juego funciona de principio a fin en emuladores, pero todavía no se
-> ha probado a fondo en una Dreamcast real. Si lo juegas, abre una *issue* contando lo que hayas
+Un proyecto de **[segasaturno.com](https://www.segasaturno.com)**, la comunidad en español de SEGA Saturn y
+Dreamcast.
+
+> **Beta — se buscan betatesters.** El juego, según creemos, funciona de principio a fin, pero todavía no
+> se ha probado a fondo en una Dreamcast real. Si lo juegas, abre una *issue* contando lo que hayas
 > encontrado (consola o emulador, cómo lo cargaste y qué pasó).
 
 ### Crea tu disco
@@ -218,8 +240,9 @@ Las versiones posteriores se comportan distinto y rompen el juego. Lo más cerca
 
 ### Qué se hizo
 
-**Resultado: el juego entero en un disco, a unas 59-60 imágenes por segundo en todas las fases medidas en
-emulador, y con los datos originales convertidos automáticamente desde la copia de cada usuario.**
+**Resultado: el juego entero en un disco, con los datos originales convertidos automáticamente desde la
+copia de cada usuario. El objetivo son 59-60 imágenes por segundo en casi todo momento de todas las
+fases.**
 
 #### 1. Un motor que pudiera con él
 
@@ -318,6 +341,23 @@ gnd/scripts-prueba scripts de compilación y de prueba
 
 Para compilar hace falta KallistiOS 2.2: `source ~/dc/kos/environ.sh; cd engine; make BUILD_DC=1 DC_RELEASE=1`.
 El readme original de OpenBOR está en [README-OpenBOR.md](README-OpenBOR.md).
+
+### Aviso
+
+Este es un proyecto de aficionados, hecho por hobby en nuestro tiempo libre, por cariño a la Dreamcast y a
+esta saga. Es gratuito, no genera ningún ingreso y no se venderá nunca. No contiene datos del juego ni
+material de Capcom: cada usuario crea el disco a partir de su propia copia del fan game gratuito de
+BonusJZ.
+
+*Ghosts'n Goblins*, *Ghouls'n Ghosts*, *Makaimura*, Arthur y todos los nombres y personajes relacionados
+son marcas y propiedad de **Capcom Co., Ltd.** Este proyecto no está afiliado a Capcom, SEGA, BonusJZ,
+Senile Team ni el equipo de OpenBOR, ni cuenta con su aprobación ni tiene relación alguna con ellos. Esos
+nombres se usan solo para decir de qué trata el proyecto.
+
+Si tienes derechos sobre algo de lo que hay aquí y quieres que se cambie o se retire, abre una *issue* o
+escríbenos a través de [segasaturno.com](https://www.segasaturno.com) y se hará enseguida.
+
+Se ofrece tal cual, sin garantía de ningún tipo. Úsalo bajo tu responsabilidad.
 
 ### Créditos y licencia
 
