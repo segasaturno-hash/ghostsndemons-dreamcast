@@ -260,7 +260,7 @@ void dc_prof_mark(int slot)
 /* contador siempre visible: FPS reales (cuadros enviados al PVR por segundo), RAM y VRAM */
 extern int startup_done;
 void screen_printf(s_screen *screen, int x, int y, int which, char *format, ...);
-#ifdef DC_RELEASE
+#if defined(DC_RELEASE) || defined(DC_NOSTATS)
 #define DC_STATS 0     /* publicacion: sin contador de fps/RAM en pantalla */
 #else
 #define DC_STATS 1
