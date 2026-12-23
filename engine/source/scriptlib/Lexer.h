@@ -51,9 +51,11 @@ typedef enum MY_TOKEN_TYPE
 typedef struct Token
 {
     MY_TOKEN_TYPE theType;
-    CHAR theSource[TOKEN_SOURCE_LEN + 1];
     TEXTPOS theTextPosition;
     ULONG charOffset;
+    /* compat DC: el texto va al final para que las instrucciones guarden su token recortado a la longitud real
+       (Instruction_InitViaToken); eran 144 bytes por instruccion mientras se compila: 2 MB con un script grande */
+    CHAR theSource[TOKEN_SOURCE_LEN + 1];
 } Token;
 
 /******************************************************************************

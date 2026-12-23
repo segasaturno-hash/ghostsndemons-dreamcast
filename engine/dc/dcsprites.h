@@ -34,6 +34,7 @@ void dc_prep_dump(void);
 /* fase 1: sprites nativos residentes (data/dcspr.bin) y bancos de paleta por cuadro */
 void dc_nat_attach(const char *filename, struct spritestruct *s, int clipl, int clipt, int stub);
 int dc_nat_find(const char *filename);
+void dc_nat_switch(const char *levelfile);   /* paquete de sprites propio del nivel (data/dcspr_<nivel>.bin), si lo hay */
 void dc_nat_geom(int f, int *fw, int *fh, int *clipl, int *clipt);
 void dc_spr_apply_palettes(void);       /* video.c, antes de pvr_scene_begin */
 void dc_frame_end(unsigned frame_us, unsigned logic_us, unsigned draw_us);

@@ -289,6 +289,8 @@ static void spriteq_sort()
 #include <kos.h>
 #include "../../dc/dcsprites.h"
 s_screen *dc_capture_screen = NULL;   /* pantalla cuyo dibujo se manda al PVR (vscreen en update) */
+#endif
+#ifdef COMPAT_SPRITE_PROF
 typedef struct { void *frame; int type, w, h, alpha, flag, n, z, sx, sy, x, y; unsigned long long us; } compat_pitem;
 #define COMPAT_PMAX 24
 static compat_pitem compat_prof[COMPAT_PMAX];
@@ -347,7 +349,7 @@ static void compat_prof_report(void)
 void spriteq_draw(s_screen *screen, int newonly, int minz, int maxz, int dx, int dy)
 {
     int i, x, y;
-#ifdef DC
+#ifdef COMPAT_SPRITE_PROF
     unsigned long long compat_t0;
 #endif
 
@@ -356,8 +358,12 @@ void spriteq_draw(s_screen *screen, int newonly, int minz, int maxz, int dx, int
     for(i = 0; i < spritequeue_len; i++)
     {
 #ifdef DC
+        /* la medida por elemento (dos lecturas de reloj y una busqueda en tabla por sprite) alimentaba un informe que ya
+           no se imprime: costaba un 3-4 % del cuadro con la pantalla llena. Solo con COMPAT_SPRITE_PROF. */
+#ifdef COMPAT_SPRITE_PROF
         compat_t0 = timer_us_gettime64();
         compat_pitems++;
+#endif
 #endif
         if((newonly && spriteq_locked && order[i] < queue + spriteq_old_len) || order[i]->z < minz || order[i]->z > maxz)
         {
@@ -395,7 +401,9 @@ void spriteq_draw(s_screen *screen, int newonly, int minz, int maxz, int dx, int
             default:
                 break;
             }
+#ifdef COMPAT_SPRITE_PROF
             compat_prof_add(order[i], timer_us_gettime64() - compat_t0);
+#endif
             continue;
         }
         dc_overlay_dirty = 1;
@@ -427,11 +435,11 @@ void spriteq_draw(s_screen *screen, int newonly, int minz, int maxz, int dx, int
         default:
             continue;
         }
-#ifdef DC
+#ifdef COMPAT_SPRITE_PROF
         compat_prof_add(order[i], timer_us_gettime64() - compat_t0);
 #endif
     }
-#ifdef DC
+#ifdef COMPAT_SPRITE_PROF
     compat_prof_report();
 #endif
 }

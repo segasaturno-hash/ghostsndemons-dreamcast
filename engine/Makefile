@@ -508,6 +508,9 @@ OBJS            = $(MAIN)                                                       
 
 CFLAGS 	       += $(addprefix -I", $(addsuffix ", $(INCS))) $(ARCHFLAGS) -D$(TARGET_PLATFORM)
 CFLAGS 	       += -g -Wall -Werror -fsigned-char
+ifdef DC_RELEASE
+CFLAGS 	       += -DDC_RELEASE
+endif
 
 ifndef BUILD_GP2X
 ifndef BUILD_DARWIN
@@ -688,7 +691,7 @@ endif
 
 
 ifdef BUILD_DC
-LIBS           += -ltremor -Wl,--wrap=cdrom_read_toc,--wrap=fs_open,--wrap=fs_read,--wrap=fs_seek,--wrap=fs_tell,--wrap=fs_close
+LIBS           += -ltremor -Wl,--wrap=cdrom_read_toc,--wrap=fs_open,--wrap=fs_read,--wrap=fs_seek,--wrap=fs_tell,--wrap=fs_close,--wrap=malloc,--wrap=calloc,--wrap=arch_exit,--wrap=arch_abort,--wrap=arch_menu,--wrap=abort,--wrap=exit
 endif
 
 

@@ -202,6 +202,7 @@ void ScriptVariant_ParseStringConstant(ScriptVariant *var, CHAR *str)
 {
     //assert(index<strcache_size);
     //assert(size>0);
+#ifndef DC
     int i;
     for(i = 0; i < strcache_size; i++)
     {
@@ -213,7 +214,10 @@ void ScriptVariant_ParseStringConstant(ScriptVariant *var, CHAR *str)
             break;
         }
     }
-
+#endif
+    /* (DC) la busqueda de arriba recorre TODA la cache de cadenas (miles) por cada constante y no sirve de nada: si
+       encuentra la cadena, ChangeType la suelta acto seguido (ref-- y casilla nueva), asi que el resultado es el mismo
+       con o sin ella. Medido con el muestreo: un tercio del tiempo de compilar los scripts de un modelo grande. */
     ScriptVariant_ChangeType(var, VT_STR);
     StrCache_Copy(var->strVal, str);
 }

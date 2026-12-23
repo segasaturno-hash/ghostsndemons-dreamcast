@@ -1335,6 +1335,16 @@ int Script_Execute(Script *pscript)
     pcurrentscript = temp;
     if(!result)
     {
+#ifdef DC
+        /* compat 2397: un script que falla no apaga el motor (las funciones ya se toleraban una a una): se avisa y se sigue.
+           Antes st3b se paraba aqui al aparecer un trogl ("exception while executing script ''") */
+        static int nfail = 0;
+        extern entity *self;
+        if(nfail++ < 20)
+            printf("[script] fallo al ejecutar el script '%s' %s (entidad %s, anim %d): se ignora\n", pscript->pinterpreter->theSymbolTable.name,
+                   pscript->comment ? pscript->comment : "", self ? self->modeldata.name : "?", self ? self->animnum : -1);
+        return 0;
+#endif
         shutdown(1, "There's an exception while executing script '%s' %s", pscript->pinterpreter->theSymbolTable.name, pscript->comment ? pscript->comment : "");
     }
     return result;
@@ -7004,6 +7014,18 @@ HRESULT openbor_changeentityproperty(ScriptVariant **varlist , ScriptVariant **p
     }
     case _ep_animation:
     {
+#ifdef DC
+        {
+            extern int dc_trz;
+            if(dc_trz && ent && (ent->modeldata.type & TYPE_PLAYER))
+            {
+                LONG tv = -1;
+                int okv = SUCCEEDED(ScriptVariant_IntegerValue(varlist[2], &tv));
+                printf("[anim] changeentityproperty(\"animation\") sobre Arthur: valor entero %s, anim %d, valida %d, parametros %d, llamado por %s (anim actual %d)\n",
+                       okv ? "si" : "NO (vacio/no numerico)", (int)tv, okv ? validanim(ent, (int)tv) : -1, paramCount, self ? self->modeldata.name : "?", ent->animnum);
+            }
+        }
+#endif
         if(SUCCEEDED(ScriptVariant_IntegerValue(varlist[2], &ltemp)))
         {
             ltemp2 = (LONG)1;
@@ -7737,6 +7759,13 @@ HRESULT openbor_changeentityproperty(ScriptVariant **varlist , ScriptVariant **p
         tempstr = (char *)StrCache_Get(varlist[2]->strVal);
         if(paramCount > 3 && SUCCEEDED(ScriptVariant_IntegerValue(varlist[3], &ltemp)))
         {
+#ifdef DC
+            /* compat 2397: al cambiar de modelo el motor original conservaba SIEMPRE el numero de animacion; el tercer
+               parametro (0 en este mod) no existia. En la 4111 un 0 reinicia a respawn/spawn, y Artur.freespecial11/12
+               ("model Arthur2") perdian su animacion: Arthur2.freespecial11 (andar, saltar, murcielagos, jumptobranch)
+               y freespecial12 (caida en la pantalla de las flechas) nunca se reproducian. */
+            ltemp = 1;
+#endif
             set_model_ex(ent, tempstr, -1, NULL, (int)ltemp);
             if(!ent->weapent)
             {
@@ -10523,10 +10552,11 @@ HRESULT openbor_projectile(ScriptVariant **varlist , ScriptVariant **pretvar, in
 
 #ifdef DC
     {
-        extern int dc_profile;
+        extern int dc_profile, dc_trz;
         extern Varlist global_var_list;
         extern ScriptVariant *Varlist_GetByName(Varlist *varlist, char *theName);
-        if(dc_profile && self)
+        /* solo con trazas (dcdebug sin dcquiet): con dcprof cada proyectil costaba 3,3 ms de consola serie y falseaba la medida */
+        if(dc_trz && self)
         {
             ScriptVariant *nv = Varlist_GetByName(&global_var_list, "nrshot");
             printf("[lanza] nrshot %d mp %d anim %d frame %d\n", nv && nv->vt == VT_INTEGER ? (int)nv->lVal : -1,
@@ -11225,7 +11255,14 @@ HRESULT openbor_playerkeys(ScriptVariant **varlist , ScriptVariant **pretvar, in
                 (*pretvar)->lVal = (LONG)(keys & FLAG_ATTACK3);
                 break;
             case _pk_attack4:
+#ifdef DC
+                /* compat 2397: el mod mira "attack4" para el disparo (atkbuff en key.c, reenganche del disparo en el aire
+                   en player.c) pero el boton de disparo llega como "attack": sin esto atkbuff nunca se escribia y en el
+                   aire solo se podia disparar una vez */
+                (*pretvar)->lVal = (LONG)(keys & (FLAG_ATTACK4 | FLAG_ATTACK));
+#else
                 (*pretvar)->lVal = (LONG)(keys & FLAG_ATTACK4);
+#endif
                 break;
             case _pk_special:
                 (*pretvar)->lVal = (LONG)(keys & FLAG_SPECIAL);
@@ -13370,6 +13407,14 @@ HRESULT openbor_jumptobranch(ScriptVariant **varlist , ScriptVariant **pretvar, 
     }
 
     strncpy(branch_name, StrCache_Get(varlist[0]->strVal), MIN(MAX_NAME_LEN, MAX_STR_VAR_LEN)); // copy the string value to branch name
+#ifdef DC
+    {
+        extern int dc_trz;
+        if(dc_trz)
+            printf("[nivel] jumptobranch('%s', %d) llamado por %s\n", branch_name, paramCount >= 2 && SUCCEEDED(ScriptVariant_IntegerValue(varlist[1], &ltemp)) ? (int)ltemp : -1,
+                   self ? self->modeldata.name : "?");
+    }
+#endif
 
     if(paramCount >= 2)
     {

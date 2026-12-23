@@ -65,10 +65,11 @@ void Interpreter_Clear(Interpreter *pinterpreter)
             }
             pinterpreter->theInstructionList.solidlist[i] = NULL;
         }
-        if(pinterpreter->compat_slab)
+        while(pinterpreter->compat_slab)       /* cadena de trozos: el primer puntero de cada uno es el siguiente */
         {
+            void *compat_nx = *(void **)pinterpreter->compat_slab;
             free(pinterpreter->compat_slab);
-            pinterpreter->compat_slab = NULL;
+            pinterpreter->compat_slab = compat_nx;
         }
     }
     else
@@ -504,35 +505,35 @@ HRESULT Interpreter_EvaluateCall(Interpreter *pinterpreter)
 	ScriptVariant_Copy(pInstruction->theVal, x(pInstruction->theRef, pInstruction->theRef2));
 
 #ifdef DC
-typedef struct { ScriptVariant *oldp, *newp; } compat_vmap;
-static int compat_vmap_cmp(const void *a, const void *b)
+/* Programa compacto en TROZOS de 4 KB encadenados (antes un bloque unico): con el monton hecho migas no habia 500 KB
+   seguidos para el bloque de un script grande (rose.c de franky: 13812 instrucciones), la compactacion se saltaba y el
+   programa se quedaba en miles de nodos sueltos que troceaban todo el monton (2,9 MB libres, hueco mayor 52 KB: st1h no
+   cargaba tras otra fase). Las instrucciones se usan por puntero (solidlist[i]), no hace falta que esten seguidas.
+   Tampoco hay ya tabla de traduccion (otros 75 KB seguidos): cada valor viejo guarda la direccion del nuevo. */
+#define COMPAT_CHUNK 4080
+#define COMPAT_FWD ((VARTYPE)0x5AFEC0DE)
+typedef struct compat_chunk { struct compat_chunk *next; unsigned used, cap; } compat_chunk;
+static void *compat_chunk_alloc(compat_chunk **cur, size_t n)
 {
-    const compat_vmap *x = (const compat_vmap *)a, *y = (const compat_vmap *)b;
-    return x->oldp < y->oldp ? -1 : (x->oldp > y->oldp ? 1 : 0);
+    void *r;
+    n = (n + 7) & ~(size_t)7;
+    while(*cur && (*cur)->used + n > (*cur)->cap) *cur = (*cur)->next;
+    if(!*cur) return NULL;
+    r = (char *)(*cur) + (*cur)->used;
+    (*cur)->used += n;
+    return r;
 }
-static ScriptVariant *compat_remap(compat_vmap *map, int n, ScriptVariant *p)
+static ScriptVariant *compat_remap(ScriptVariant *p)
 {
-    int lo = 0, hi = n - 1;
-    if(!p) return p;
-    while(lo <= hi)
-    {
-        int mid = (lo + hi) >> 1;
-        if(map[mid].oldp == p) return map[mid].newp;
-        if(map[mid].oldp < p) lo = mid + 1;
-        else hi = mid - 1;
-    }
+    if(p && p->vt == COMPAT_FWD) return (ScriptVariant *)p->ptrVal;
     return p;                       /* no es de este programa (p. ej. de un #import): se queda */
 }
-long compat_compact_saved = 0;      /* bytes ahorrados (estimado: lo liberado menos el bloque) */
+long compat_compact_saved = 0;      /* bytes ahorrados (estimado: lo liberado menos los trozos) */
 static void compat_compact_program(Interpreter *pinterpreter, int size)
 {
-    int i, j, nv = 0, nl = 0, np = 0;
-    size_t rs = (INSTRUCTION_RT_SIZE + 3) & ~3, total, offv, offl, offp, offi;
-    char *blk;
-    compat_vmap *map;
-    ScriptVariant *vs;
-    List *ls;
-    void **ps;
+    int i, j, nv = 0, nl = 0, np = 0, maxp = 0, nchunks, c;
+    size_t rs = (INSTRUCTION_RT_SIZE + 3) & ~3, total, hdr = (sizeof(compat_chunk) + 7) & ~(size_t)7, maxitem, csize;
+    compat_chunk *first = NULL, *last = NULL, *cur, *ck;
     long freed = 0;
     extern size_t malloc_usable_size(void *);
     for(i = 0; i < size; i++)
@@ -543,64 +544,87 @@ static void compat_compact_program(Interpreter *pinterpreter, int size)
         {
             nl++;
             np += in->theRefList->size;
+            if(in->theRefList->size > maxp) maxp = in->theRefList->size;
         }
     }
-    offv = 0;                                                   /* valores primero: alineados a 8 */
-    offl = offv + nv * sizeof(ScriptVariant);
-    offp = offl + ((nl * sizeof(List) + 7) & ~7);
-    offi = offp + ((np * sizeof(void *) + 7) & ~7);
-    total = offi + size * rs;
-    map = (compat_vmap *)malloc(sizeof(compat_vmap) * (nv ? nv : 1));
-    blk = (char *)malloc(total);
-    if(!map || !blk)
+    maxitem = (rs + 7) & ~(size_t)7;
+    if(maxitem < ((sizeof(List) + 7) & ~(size_t)7)) maxitem = (sizeof(List) + 7) & ~(size_t)7;
+    if(maxitem < (((size_t)maxp * sizeof(void *) + 7) & ~(size_t)7)) maxitem = ((size_t)maxp * sizeof(void *) + 7) & ~(size_t)7;
+    csize = COMPAT_CHUNK;
+    if(csize < hdr + maxitem * 8) csize = hdr + maxitem * 8;
+    /* cada elemento redondeado a 8; en cada trozo se pierde como mucho un elemento */
+    total = (size_t)nv * ((sizeof(ScriptVariant) + 7) & ~(size_t)7) + (size_t)nl * ((sizeof(List) + 7) & ~(size_t)7) +
+            (size_t)np * sizeof(void *) + (size_t)nl * 8 + (size_t)size * ((rs + 7) & ~(size_t)7);
+    nchunks = (int)(total / (csize - hdr - maxitem)) + 2;
+    if(hdr + total + maxitem <= csize)      /* programa pequeno (la mayoria): un solo trozo a su medida */
     {
-        free(map);
-        free(blk);
-        return;                     /* sin memoria: se queda como estaba (funciona igual) */
+        csize = hdr + total + maxitem;
+        nchunks = 1;
     }
-    vs = (ScriptVariant *)(blk + offv);
-    ls = (List *)(blk + offl);
-    ps = (void **)(blk + offp);
-    /* 1) valores */
-    for(i = 0, j = 0; i < size; i++)
+    for(c = 0; c < nchunks; c++)
+    {
+        ck = (compat_chunk *)malloc(csize);
+        if(!ck)
+        {
+            while(first) { ck = first->next; free(first); first = ck; }
+            return;                 /* sin memoria: se queda como estaba (funciona igual) */
+        }
+        ck->next = NULL; ck->used = (unsigned)hdr; ck->cap = (unsigned)csize;
+        if(last) last->next = ck; else first = ck;
+        last = ck;
+    }
+    /* 1) valores: copia y direccion nueva guardada en el viejo */
+    cur = first;
+    for(i = 0; i < size; i++)
     {
         Instruction *in = (Instruction *)pinterpreter->theInstructionList.solidlist[i];
         if(in->theVal)
         {
-            vs[j] = *in->theVal;
-            map[j].oldp = in->theVal;
-            map[j].newp = &vs[j];
-            j++;
+            ScriptVariant *nvp = (ScriptVariant *)compat_chunk_alloc(&cur, sizeof(ScriptVariant));
+            *nvp = *in->theVal;
+            in->theVal->ptrVal = nvp;
+            in->theVal->vt = COMPAT_FWD;
         }
     }
-    qsort(map, nv, sizeof(compat_vmap), compat_vmap_cmp);
-    /* 2) instrucciones, listas de parametros y recolocacion */
+    /* 2) instrucciones y listas de parametros, con las referencias recolocadas (los viejos siguen vivos) */
     for(i = 0; i < size; i++)
     {
         Instruction *old = (Instruction *)pinterpreter->theInstructionList.solidlist[i];
-        Instruction *in = (Instruction *)(blk + offi + i * rs);
+        Instruction *in = (Instruction *)compat_chunk_alloc(&cur, rs);
         memcpy(in, old, INSTRUCTION_RT_SIZE);
-        in->theVal = compat_remap(map, nv, old->theVal);
-        in->theRef = compat_remap(map, nv, old->theRef);
+        in->theVal = compat_remap(old->theVal);
+        in->theRef = compat_remap(old->theRef);
         if(old->OpCode != CALL)
         {
-            in->theRef2 = compat_remap(map, nv, old->theRef2);
+            in->theRef2 = compat_remap(old->theRef2);
         }
         else if(old->theRefList)
         {
             List *ol = old->theRefList;
+            List *ls = (List *)compat_chunk_alloc(&cur, sizeof(List));
+            void **ps = (void **)compat_chunk_alloc(&cur, (ol->size ? ol->size : 1) * sizeof(void *));
             *ls = *ol;
             ls->solidlist = ps;
             for(j = 0; j < ol->size; j++)
             {
-                ps[j] = compat_remap(map, nv, (ScriptVariant *)ol->solidlist[j]);
+                ps[j] = compat_remap((ScriptVariant *)ol->solidlist[j]);
             }
-            ps += ol->size;
+            in->theRefList = ls;
+        }
+        /* la direccion nueva se apunta en un campo de la vieja que ya no se usa (Label, solo para compilar) */
+        old->Label = (CHAR *)in;
+    }
+    /* 3) liberar lo viejo (ya nadie lo consulta) */
+    for(i = 0; i < size; i++)
+    {
+        Instruction *old = (Instruction *)pinterpreter->theInstructionList.solidlist[i];
+        pinterpreter->theInstructionList.solidlist[i] = (Instruction *)old->Label;
+        if(old->OpCode == CALL && old->theRefList)
+        {
+            List *ol = old->theRefList;
             freed += malloc_usable_size(ol) + (ol->solidlist ? malloc_usable_size(ol->solidlist) : 0) + 8;
             free(ol->solidlist);
             free(ol);
-            in->theRefList = ls;
-            ls++;
         }
         if(old->theVal)
         {
@@ -609,13 +633,21 @@ static void compat_compact_program(Interpreter *pinterpreter, int size)
         }
         freed += malloc_usable_size(old) + 4;
         free(old);
-        pinterpreter->theInstructionList.solidlist[i] = in;
     }
-    /* las referencias guardadas fuera de las instrucciones que apuntan al programa: ninguna tras compilar
-       (pila de datos y tabla de simbolos se vacian arriba) */
-    free(map);
-    pinterpreter->compat_slab = blk;
-    compat_compact_saved += freed - (long)total;
+    /* los trozos que sobran se devuelven y el ultimo usado se recorta a lo ocupado (encoger no lo mueve) */
+    if(cur)
+    {
+        if(nchunks > 1 && cur->used + 64 < cur->cap)
+        {
+            void *compat_sh = realloc(cur, cur->used);
+            (void)compat_sh;
+        }
+        ck = cur->next;
+        cur->next = NULL;
+        while(ck) { compat_chunk *nx = ck->next; free(ck); nchunks--; ck = nx; }
+    }
+    pinterpreter->compat_slab = first;
+    compat_compact_saved += freed - (long)nchunks * (long)csize;
 }
 #endif
 
