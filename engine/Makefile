@@ -508,6 +508,9 @@ OBJS            = $(MAIN)                                                       
 
 CFLAGS 	       += $(addprefix -I", $(addsuffix ", $(INCS))) $(ARCHFLAGS) -D$(TARGET_PLATFORM)
 CFLAGS 	       += -g -Wall -Werror -fsigned-char
+ifdef DC_NOSTATS
+CFLAGS 	       += -DDC_NOSTATS
+endif
 ifdef DC_RELEASE
 CFLAGS 	       += -DDC_RELEASE
 endif
