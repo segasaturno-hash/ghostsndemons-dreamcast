@@ -29,8 +29,9 @@ page (`docs/`, which includes the compiled engine) and test scripts. No game dat
 changes, the tools in `gnd/`, the disc maker in `docs/`) is under our free non-commercial licence
 (`LICENSE-PORT.md`): free to use, change and share, but not for sale.
 
-If you hold rights to any of this and want something changed or removed, please open an issue and we will
-do it straight away.
+This is homebrew: unofficial software written by fans. It is not licensed, approved or supported by SEGA.
+*SEGA* and *Dreamcast* are trademarks of SEGA Corporation. It was built with free tools (KallistiOS) and
+contains no SEGA code, libraries or BIOS.
 
 ## Español
 
@@ -59,5 +60,6 @@ del juego.
 para Dreamcast y de compatibilidad, las herramientas de `gnd/`, el generador de `docs/`) va con nuestra
 licencia gratuita no comercial (`LICENSE-PORT.md`): se puede usar, cambiar y compartir, pero no vender.
 
-Si tienes derechos sobre algo de esto y quieres que se cambie o se retire, abre una *issue* y lo haremos
-enseguida.
+Esto es homebrew: software no oficial hecho por aficionados. No tiene licencia, aprobación ni soporte de
+SEGA. *SEGA* y *Dreamcast* son marcas de SEGA Corporation. Está hecho con herramientas libres (KallistiOS)
+y no contiene código, bibliotecas ni BIOS de SEGA.

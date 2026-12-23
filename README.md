@@ -168,8 +168,9 @@ trademarks and property of **Capcom Co., Ltd.** This project is not affiliated w
 connected to Capcom, SEGA, BonusJZ, Senile Team or the OpenBOR Team. Those names are used only to say what
 the project is about.
 
-If you hold rights to anything here and want it changed or removed, open an issue or write to us through
-[segasaturno.com](https://www.segasaturno.com) and it will be done straight away.
+This is **homebrew**: unofficial software written by fans for a console that is no longer on sale. It
+is not licensed, approved or supported by SEGA. *SEGA* and *Dreamcast* are trademarks of SEGA Corporation.
+It was built with free tools (KallistiOS) and contains no SEGA code, libraries or BIOS.
 
 It is provided as it is, with no warranty of any kind. Use it at your own risk.
 
@@ -354,8 +355,9 @@ son marcas y propiedad de **Capcom Co., Ltd.** Este proyecto no está afiliado a
 Senile Team ni el equipo de OpenBOR, ni cuenta con su aprobación ni tiene relación alguna con ellos. Esos
 nombres se usan solo para decir de qué trata el proyecto.
 
-Si tienes derechos sobre algo de lo que hay aquí y quieres que se cambie o se retire, abre una *issue* o
-escríbenos a través de [segasaturno.com](https://www.segasaturno.com) y se hará enseguida.
+Esto es **homebrew**: software no oficial hecho por aficionados para una consola que ya no se vende. No
+tiene licencia, aprobación ni soporte de SEGA. *SEGA* y *Dreamcast* son marcas de SEGA Corporation. Está
+hecho con herramientas libres (KallistiOS) y no contiene código, bibliotecas ni BIOS de SEGA.
 
 Se ofrece tal cual, sin garantía de ningún tipo. Úsalo bajo tu responsabilidad.
 
