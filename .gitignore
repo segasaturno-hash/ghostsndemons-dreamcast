@@ -69,3 +69,5 @@ engine/version.h
 *.wav
 *.bor
 *.log
+# las capturas del README si entran
+!docs/screenshots/*.png

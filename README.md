@@ -3,6 +3,15 @@
 **Dreamcast port by Alfonso M. González "Ryo Suzuki" — [SEGASaturno](https://www.segasaturno.com)**
 · Non-commercial fan project / Proyecto de aficionados sin ánimo de lucro ([NOTICE](NOTICE.md))
 
+![Ghosts'n Demons on the Dreamcast](docs/screenshots/title.png)
+
+| | | |
+|---|---|---|
+| ![Stage 1](docs/screenshots/stage1.png) | ![Stage 2](docs/screenshots/stage2.png) | ![Stage 2 boss](docs/screenshots/boss2.png) |
+| ![Stage 3](docs/screenshots/stage3.png) | ![Stage 4](docs/screenshots/stage4.png) | ![Stage 4 boss](docs/screenshots/boss4.png) |
+
+*The Dreamcast version running in an emulator / La versión de Dreamcast en un emulador.*
+
 **[English](#english) · [Español](#español)**
 
 ---
