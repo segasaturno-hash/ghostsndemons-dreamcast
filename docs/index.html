@@ -1,0 +1,277 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ghosts'n Demons para Dreamcast</title>
+<style>
+  :root { --rojo: #e81818; --oro: #eecc00; --fondo: #0b0b0f; --caja: #16161d; --borde: #2b2b36; --texto: #e8e6e1; --gris: #9a98a3; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--fondo); color: var(--texto); font: 17px/1.5 system-ui, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 680px; margin: 0 auto; padding: 28px 18px 60px; }
+  header { text-align: center; margin-bottom: 26px; }
+  h1 { margin: 0; font-size: 2em; color: var(--rojo); letter-spacing: 1px; text-shadow: 0 2px 0 #000; }
+  h1 span { display: block; font-size: .5em; color: var(--oro); letter-spacing: 4px; margin-top: 2px; }
+  header p { color: var(--gris); margin: 10px 0 0; }
+  .idioma { position: absolute; top: 10px; right: 14px; background: none; border: 1px solid var(--borde); color: var(--gris); border-radius: 6px; padding: 3px 9px; cursor: pointer; font-size: .8em; }
+  section { background: var(--caja); border: 1px solid var(--borde); border-radius: 12px; padding: 18px 20px; margin-bottom: 14px; position: relative; padding-left: 74px; }
+  .num { position: absolute; left: 18px; top: 16px; width: 40px; height: 40px; border-radius: 50%; background: var(--rojo); color: #fff; font-weight: 700; font-size: 1.25em; display: flex; align-items: center; justify-content: center; }
+  section.ok .num { background: #2e9e4f; }
+  h2 { margin: 5px 0 6px; font-size: 1.15em; }
+  section > p { margin: 4px 0; }
+  .nota { color: var(--gris); font-size: .88em; }
+  a { color: var(--oro); }
+  .boton { display: inline-block; background: var(--rojo); color: #fff; border: 0; border-radius: 9px; padding: 12px 22px; font-size: 1.05em; font-weight: 700; cursor: pointer; text-decoration: none; margin-top: 6px; }
+  .boton:hover { filter: brightness(1.15); }
+  .boton[disabled] { background: #444; color: #888; cursor: not-allowed; filter: none; }
+  .boton.sec { background: #2b2b36; }
+  #soltar { border: 2px dashed var(--borde); border-radius: 10px; padding: 16px; text-align: center; cursor: pointer; margin-top: 6px; }
+  #soltar.encima { border-color: var(--oro); background: #1d1d26; }
+  #soltar b { color: var(--oro); }
+  .formatos { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 8px; }
+  .formatos label { border: 2px solid var(--borde); border-radius: 10px; padding: 11px 12px; cursor: pointer; display: block; }
+  .formatos input { position: absolute; opacity: 0; }
+  .formatos label:has(input:checked) { border-color: var(--oro); background: #1d1d26; }
+  .formatos strong { display: block; font-size: 1.1em; }
+  .formatos span { color: var(--gris); font-size: .85em; }
+  #barra { height: 16px; background: #000; border: 1px solid var(--borde); border-radius: 8px; overflow: hidden; margin-top: 12px; display: none; }
+  #barra i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, var(--rojo), var(--oro)); transition: width .3s; }
+  #estado { min-height: 1.5em; margin-top: 8px; }
+  #estado.mal { color: #ff7b7b; } #estado.bien { color: #7be08f; font-weight: 700; }
+  details { margin-top: 8px; color: var(--gris); font-size: .82em; }
+  pre { white-space: pre-wrap; max-height: 180px; overflow: auto; margin: 6px 0 0; }
+  footer { text-align: center; color: var(--gris); font-size: .82em; margin-top: 26px; }
+  footer b { color: var(--oro); }
+  @media (max-width: 480px) { .formatos { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<button class="idioma" id="idioma">English</button>
+<main>
+  <header>
+    <h1>GHOSTS'N DEMONS <span data-t="sub">PARA DREAMCAST</span></h1>
+    <p data-t="intro">Crea tu disco de Dreamcast en tres pasos. Todo se hace en tu ordenador: no se sube nada a internet.</p>
+  </header>
+
+  <section id="p1">
+    <div class="num">1</div>
+    <h2 data-t="h1">Descarga el juego</h2>
+    <p data-t="p1">Bájate el juego original de la página de su autor, BonusJZ. Es el fichero <b>Ghosts'nDemons.zip</b>. No lo descomprimas.</p>
+    <div><a class="boton sec" href="https://bonusjz.itch.io/ghostsn-demons" target="_blank" rel="noopener" data-t="b1">Ir a la página del juego</a></div>
+  </section>
+
+  <section id="p2">
+    <div class="num">2</div>
+    <h2 data-t="h2">Crea tu disco</h2>
+    <div id="soltar"><span data-t="soltar">Pulsa aquí y elige el <b>ZIP</b> que has descargado (o arrástralo)</span><div id="elegido" class="nota"></div></div>
+    <input type="file" id="fichero" accept=".zip,.pak,.PAK" hidden>
+    <div class="formatos">
+      <label><input type="radio" name="fmt" value="cdi" checked><strong>CDI</strong><span data-t="fcdi">Para grabar en un CD-R</span></label>
+      <label><input type="radio" name="fmt" value="gdi"><strong>GDI</strong><span data-t="fgdi">Para GDEMU, MODE o emulador</span></label>
+    </div>
+    <div><button class="boton" id="crear" disabled data-t="crear">Crear disco</button></div>
+    <div id="barra"><i></i></div>
+    <div id="estado"></div>
+    <details><summary data-t="det">Detalles</summary><pre id="log"></pre></details>
+  </section>
+
+  <section id="p3">
+    <div class="num">3</div>
+    <h2 data-t="h3">A jugar</h2>
+    <p data-t="p3cdi"><b>CDI:</b> grábalo en un CD-R con ImgBurn o DiscJuggler, a la velocidad más baja que deje tu grabadora.</p>
+    <p data-t="p3gdi"><b>GDI:</b> descomprime el ZIP y copia la carpeta a la tarjeta de tu GDEMU o MODE, o abre <i>disc.gdi</i> en el emulador.</p>
+  </section>
+
+  <footer>
+    <p data-t="pie1">Juego original de <b>BonusJZ</b> · OpenBOR de Senile Team y el equipo de OpenBOR · base de Dreamcast de SiZiOUS · hecho con KallistiOS</p>
+    <p><b>segasaturno.com</b> · <span data-t="pie2">Proyecto de aficionados sin ánimo de lucro. Esta página no contiene ni reparte el juego.</span></p>
+  </footer>
+</main>
+
+<script>
+/* ------------------------------------------------ textos ------------------------------------------------ */
+const T = {
+  es: {
+    sub: 'PARA DREAMCAST', intro: 'Crea tu disco de Dreamcast en tres pasos. Todo se hace en tu ordenador: no se sube nada a internet.',
+    h1: 'Descarga el juego', p1: "Bájate el juego original de la página de su autor, BonusJZ. Es el fichero <b>Ghosts'nDemons.zip</b>. No lo descomprimas.",
+    b1: 'Ir a la página del juego', h2: 'Crea tu disco', soltar: 'Pulsa aquí y elige el <b>ZIP</b> que has descargado (o arrástralo)',
+    fcdi: 'Para grabar en un CD-R', fgdi: 'Para GDEMU, MODE o emulador', crear: 'Crear disco', det: 'Detalles', h3: 'A jugar',
+    p3cdi: '<b>CDI:</b> grábalo en un CD-R con ImgBurn o DiscJuggler, a la velocidad más baja que deje tu grabadora.',
+    p3gdi: '<b>GDI:</b> descomprime el ZIP y copia la carpeta a la tarjeta de tu GDEMU o MODE, o abre <i>disc.gdi</i> en el emulador.',
+    pie1: 'Juego original de <b>BonusJZ</b> · OpenBOR de Senile Team y el equipo de OpenBOR · base de Dreamcast de SiZiOUS · hecho con KallistiOS',
+    pie2: 'Proyecto de aficionados sin ánimo de lucro. Esta página no contiene ni reparte el juego.',
+    otro: 'English', python: 'Preparando el conversor…', leer: 'Leyendo tu juego…', conv: 'Convirtiendo el juego para Dreamcast… tarda unos minutos, no cierres la página',
+    disco: 'Escribiendo el disco…', hecho: '¡Listo! Tu disco está guardado: ', hecho2: '. Ya puedes ir al paso 3.',
+    nopak: 'Ese ZIP no es el del juego: no lleva dentro el fichero GND.PAK. Descárgalo otra vez del paso 1.',
+    version: 'Este juego no es la versión con la que se ha probado el port (1.8.0). Puede que no funcione.',
+    forzar: 'Probar de todas formas', nocabe: 'El juego no cabe en un CD.', fallo: 'Algo ha fallado: ', cancel: 'No has elegido dónde guardar el disco.',
+    salir: 'Se está creando el disco.', otra: 'Crear otro disco',
+  },
+  en: {
+    sub: 'FOR DREAMCAST', intro: 'Make your Dreamcast disc in three steps. Everything runs on your computer: nothing is uploaded.',
+    h1: 'Download the game', p1: "Get the original game from its author's page, BonusJZ. It is the file <b>Ghosts'nDemons.zip</b>. Do not extract it.",
+    b1: 'Go to the game page', h2: 'Make your disc', soltar: 'Click here and choose the <b>ZIP</b> you downloaded (or drop it)',
+    fcdi: 'To burn on a CD-R', fgdi: 'For GDEMU, MODE or an emulator', crear: 'Make disc', det: 'Details', h3: 'Play',
+    p3cdi: '<b>CDI:</b> burn it to a CD-R with ImgBurn or DiscJuggler, at the lowest speed your burner allows.',
+    p3gdi: '<b>GDI:</b> extract the ZIP and copy the folder to your GDEMU or MODE card, or open <i>disc.gdi</i> in an emulator.',
+    pie1: 'Original game by <b>BonusJZ</b> · OpenBOR by Senile Team and the OpenBOR Team · Dreamcast base by SiZiOUS · made with KallistiOS',
+    pie2: 'Non-commercial fan project. This page does not contain or distribute the game.',
+    otro: 'Español', python: 'Getting the converter ready…', leer: 'Reading your game…', conv: 'Converting the game for Dreamcast… this takes a few minutes, keep the page open',
+    disco: 'Writing the disc…', hecho: 'Done! Your disc is saved: ', hecho2: '. Go to step 3.',
+    nopak: 'That ZIP is not the game: there is no GND.PAK file inside. Download it again from step 1.',
+    version: 'This is not the version the port was tested with (1.8.0). It may not work.',
+    forzar: 'Try anyway', nocabe: 'The game does not fit on a CD.', fallo: 'Something went wrong: ', cancel: 'You did not choose where to save the disc.',
+    salir: 'The disc is being made.', otra: 'Make another disc',
+  },
+};
+let L = (navigator.language || 'es').toLowerCase().startsWith('es') ? 'es' : 'en';
+const $ = (id) => document.getElementById(id);
+function traduce() {
+  document.documentElement.lang = L;
+  document.title = L === 'es' ? "Ghosts'n Demons para Dreamcast" : "Ghosts'n Demons for Dreamcast";
+  document.querySelectorAll('[data-t]').forEach((e) => { e.innerHTML = T[L][e.dataset.t]; });
+  $('idioma').textContent = T[L].otro;
+}
+$('idioma').onclick = () => { L = L === 'es' ? 'en' : 'es'; traduce(); };
+traduce();
+
+/* ------------------------------------------------ estado ------------------------------------------------ */
+let fichero = null, trabajando = false, worker = null, convertido = false, forzar = false;
+const LIBRE_MB = 16;            // MB que se dejan sin usar al borde del CD
+function estado(txt, clase) { $('estado').textContent = txt; $('estado').className = clase || ''; }
+function barra(f) { $('barra').style.display = 'block'; $('barra').firstElementChild.style.width = Math.round(f * 100) + '%'; }
+function elige(f) {
+  if (!f || trabajando) return;
+  fichero = f; convertido = false; forzar = false;
+  $('elegido').textContent = f.name + ' · ' + Math.round(f.size / 1048576) + ' MB';
+  $('crear').disabled = false; $('crear').textContent = T[L].crear; estado('');
+}
+$('soltar').onclick = () => $('fichero').click();
+$('fichero').onchange = (e) => elige(e.target.files[0]);
+['dragover', 'dragenter'].forEach((n) => document.addEventListener(n, (e) => { e.preventDefault(); $('soltar').classList.add('encima'); }));
+['dragleave', 'drop'].forEach((n) => document.addEventListener(n, (e) => { e.preventDefault(); $('soltar').classList.remove('encima'); }));
+document.addEventListener('drop', (e) => elige(e.dataTransfer.files[0]));
+window.addEventListener('beforeunload', (e) => { if (trabajando) { e.preventDefault(); e.returnValue = T[L].salir; } });
+
+/* ------------------------------------------------ salida ------------------------------------------------
+   Un solo fichero: el .cdi, o un ZIP (sin comprimir) con la carpeta del GDI. Con Chrome y Edge se escribe directamente
+   donde diga el usuario; en los demas navegadores se va juntando y se descarga al final. */
+const CRC = new Uint32Array(256);
+for (let i = 0; i < 256; i++) { let c = i; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; CRC[i] = c >>> 0; }
+function crc32(c, u8) { c = ~c; for (let i = 0; i < u8.length; i++) c = CRC[(c ^ u8[i]) & 255] ^ (c >>> 8); return ~c >>> 0; }
+function campos(lista) {
+  let n = 0; for (const [t] of lista) n += t;
+  const b = new Uint8Array(n), v = new DataView(b.buffer); let o = 0;
+  for (const [t, x] of lista) { if (t === 2) v.setUint16(o, x, true); else v.setUint32(o, x >>> 0, true); o += t; }
+  return b;
+}
+async function abreDestino(nombre, tipo, ext) {
+  if (window.showSaveFilePicker) {
+    const h = await window.showSaveFilePicker({ suggestedName: nombre, types: [{ description: ext.toUpperCase(), accept: { [tipo]: ['.' + ext] } }] });
+    const w = await h.createWritable();
+    let pos = 0;
+    return {
+      nombre: h.name,
+      write: async (u8) => { await w.write(u8); pos += u8.length; },
+      parche: async (donde, u8) => { await w.write({ type: 'write', position: donde, data: u8 }); await w.seek(pos); },
+      corte: () => {}, fin: () => w.close(), aborta: () => w.abort().catch(() => {}),
+    };
+  }
+  let blobs = [], pend = [];
+  return {
+    nombre,
+    write: async (u8) => { pend.push(u8); },
+    parche: async () => {},                       // las cabeceras siguen en memoria: se cambian alli
+    corte: () => { blobs.push(new Blob(pend)); pend = []; },
+    fin: async () => {
+      const url = URL.createObjectURL(new Blob(blobs.concat(pend), { type: tipo })); blobs = pend = [];
+      const a = document.createElement('a'); a.href = url; a.download = nombre; document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 120000);
+    },
+    aborta: () => { blobs = pend = []; },
+  };
+}
+/* ZIP sin comprimir encima de un destino */
+function zipSobre(dest, carpeta) {
+  const d = new Date();
+  const hora = (d.getHours() << 11) | (d.getMinutes() << 5) | (d.getSeconds() >> 1), dia = ((d.getFullYear() - 1980) << 9) | ((d.getMonth() + 1) << 5) | d.getDate();
+  const enc = new TextEncoder(), central = [];
+  let pos = 0, act = null;
+  return {
+    open: async (nombre, tam) => {
+      const nb = enc.encode(carpeta + '/' + nombre);
+      const cab = campos([[4, 0x04034b50], [2, 20], [2, 0x800], [2, 0], [2, hora], [2, dia], [4, 0], [4, tam], [4, tam], [2, nb.length], [2, 0]]);
+      act = { nb, tam, cab, pos, crc: 0 };
+      await dest.write(cab); await dest.write(nb); pos += cab.length + nb.length;
+    },
+    write: async (u8) => { act.crc = crc32(act.crc, u8); await dest.write(u8); pos += u8.length; },
+    close: async () => {
+      new DataView(act.cab.buffer).setUint32(14, act.crc, true);
+      await dest.parche(act.pos + 14, campos([[4, act.crc]]));
+      central.push(campos([[4, 0x02014b50], [2, 20], [2, 20], [2, 0x800], [2, 0], [2, hora], [2, dia], [4, act.crc], [4, act.tam], [4, act.tam],
+                           [2, act.nb.length], [2, 0], [2, 0], [2, 0], [2, 0], [4, 0x20], [4, act.pos]]), act.nb);
+      dest.corte(); act = null;
+    },
+    fin: async () => {
+      let tam = 0; for (const c of central) { await dest.write(c); tam += c.length; }
+      await dest.write(campos([[4, 0x06054b50], [2, 0], [2, 0], [2, central.length / 2], [2, central.length / 2], [4, tam], [4, pos], [2, 0]]));
+      await dest.fin();
+    },
+  };
+}
+
+/* ------------------------------------------------ trabajo ------------------------------------------------ */
+function termina(txt, clase) {
+  trabajando = false; $('crear').disabled = !fichero; estado(txt, clase);
+  if (clase !== 'bien') $('barra').style.display = 'none';
+}
+function nuevoWorker() {
+  worker = new Worker('worker.js'); convertido = false;
+  return worker;
+}
+$('crear').onclick = async () => {
+  if (!fichero || trabajando) return;
+  const formato = document.querySelector('input[name=fmt]:checked').value, cdi = formato === 'cdi';
+  let dest, sal;
+  try {
+    dest = cdi ? await abreDestino('GnD_Dreamcast.cdi', 'application/octet-stream', 'cdi') : await abreDestino('GnD_Dreamcast_GDI.zip', 'application/zip', 'zip');
+  } catch (e) { return estado(T[L].cancel, 'mal'); }
+  sal = cdi ? { open: async () => {}, write: (u8) => dest.write(u8), close: async () => {}, fin: () => dest.fin() } : zipSobre(dest, 'GnD_Dreamcast_GDI');
+  trabajando = true; $('crear').disabled = true; $('p2').classList.remove('ok'); $('log').textContent = '';
+  estado(T[L].python); barra(0.01);
+  const w = worker || nuevoWorker();
+  const pideDisco = () => { estado(T[L].disco); w.postMessage({ type: 'disco', formato, libre: LIBRE_MB }); };
+  let cadena = Promise.resolve();
+  const fallo = async (txt) => { await dest.aborta(); termina(txt, 'mal'); };
+  w.onerror = (e) => { worker = null; fallo(T[L].fallo + (e.message || '')); };
+  w.onmessage = (ev) => {
+    const m = ev.data;
+    cadena = cadena.then(async () => {
+      if (m.type === 'log') { $('log').textContent += m.text + '\n'; }
+      else if (m.type === 'progreso') {
+        if (m.fase === 'python') estado(T[L].python);
+        else if (m.fase === 'leer') { estado(T[L].leer); barra(0.04); }
+        else if (m.fase === 'paso5') { estado(T[L].conv + ' (' + m.k + '/' + m.tot + ')'); barra(0.12 + 0.70 * m.k / m.tot); }
+        else if (m.fase.startsWith('paso')) { estado(T[L].conv); barra(0.04 + 0.02 * +m.fase.slice(4)); }
+        else if (m.fase === 'disco') barra(0.84 + 0.16 * m.k / m.tot);
+      }
+      else if (m.type === 'convertido') { convertido = true; barra(0.84); pideDisco(); }
+      else if (m.type === 'open') await sal.open(m.name, m.size);
+      else if (m.type === 'write') { await sal.write(m.buf); w.postMessage({ type: 'ack' }); }
+      else if (m.type === 'close') await sal.close();
+      else if (m.type === 'hecho') {
+        await sal.fin(); barra(1); $('p1').classList.add('ok'); $('p2').classList.add('ok');
+        termina(T[L].hecho + dest.nombre + T[L].hecho2, 'bien'); $('crear').textContent = T[L].otra;
+      }
+      else if (m.type === 'error') {
+        if (m.codigo === 'version' && !forzar) { forzar = true; await fallo(T[L].version); $('crear').textContent = T[L].forzar; }
+        else await fallo(m.codigo === 'nopak' ? T[L].nopak : m.codigo === 'nocabe' ? T[L].nocabe : T[L].fallo + m.text);
+      }
+    }).catch((e) => { worker.terminate(); worker = null; fallo(T[L].fallo + (e && e.message || e)); });
+  };
+  if (convertido) { barra(0.84); pideDisco(); }
+  else w.postMessage({ type: 'convertir', file: fichero, forzar });
+};
+</script>
+</body>
+</html>

@@ -154,11 +154,14 @@ def main():
                 continue
             if cur is None or (cur['x'] + w2 > S and cur['y'] + cur['sh'] + h2 > S) or \
                (cur['x'] + w2 <= S and cur['y'] + h2 > S):
-                cur = dict(fmt=fmt, x=0, y=0, sh=0, items=[], W=S, H=S)
+                cur = dict(fmt=fmt, x=0, y=0, sh=0, items=[], W=S, H=S, idx=len(pages))
                 pages.append(cur)
             if cur['x'] + w2 > S:
                 cur['x'], cur['y'], cur['sh'] = 0, cur['y'] + cur['sh'], 0
-            f['page'], f['px'], f['py'] = len(pages) - 1, cur['x'], cur['y']
+            # OJO: el numero de pagina es el de 'cur', no el de la ultima pagina creada: una imagen ancha y baja
+            # (textura propia) que cae en medio del orden anade su pagina detras, y los fotogramas siguientes de la
+            # estanteria quedaban apuntando a ESA pagina (vacia en su posicion): salian invisibles (caballo de end1)
+            f['page'], f['px'], f['py'] = cur['idx'], cur['x'], cur['y']
             cur['items'].append(f)
             cur['x'] += w2
             cur['sh'] = max(cur['sh'], h2)
