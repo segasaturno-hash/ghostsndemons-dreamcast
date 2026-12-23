@@ -39,7 +39,7 @@ community, online for more than 20 years, with a special fondness for SEGA and i
 
 ### Make your disc
 
-1. Download `Ghosts'nDemons.zip` from [the author's page](https://bonusjz.itch.io/ghostsn-demons). Do not extract it.
+1. Download `Ghosts'nDemons.zip` (the regular, free version, 66 MB) from [the author's page](https://bonusjz.itch.io/ghostsn-demons). Do not extract it.
 2. Open the **[disc maker](https://segasaturno-hash.github.io/ghostsndemons-dreamcast/)**, choose the ZIP
    and pick **CDI** (to burn on a CD-R) or **GDI** (GDEMU, MODE, emulators).
 3. Play.
@@ -150,7 +150,9 @@ line tools in [`gnd/tools`](gnd/tools).
 
 - Short pauses (half a second to a second) the first time a large enemy appears.
 - Measured in emulators only. A real console is expected to be somewhat slower.
-- Only version 1.8.0 of the game has been tested.
+- Only the regular, free version of the game (1.8.0) is supported. The *Supporters Edition* is not: it is a
+  different, heavier build that would need its own optimisation work. We may look at it in the future, for
+  people who own it.
 
 ### Layout
 
@@ -221,7 +223,7 @@ retro con más de 20 años online y un cariño especial por SEGA y sus viejas m�
 
 ### Crea tu disco
 
-1. Descarga `Ghosts'nDemons.zip` de [la página de su autor](https://bonusjz.itch.io/ghostsn-demons). No lo descomprimas.
+1. Descarga `Ghosts'nDemons.zip` (la versión normal y gratuita, 66 MB) de [la página de su autor](https://bonusjz.itch.io/ghostsn-demons). No lo descomprimas.
 2. Abre el **[generador de discos](https://segasaturno-hash.github.io/ghostsndemons-dreamcast/)**, elige el
    ZIP y marca **CDI** (para grabar en CD-R) o **GDI** (GDEMU, MODE, emuladores).
 3. A jugar.
@@ -336,7 +338,9 @@ herramientas de línea de órdenes de [`gnd/tools`](gnd/tools).
 
 - Pausas cortas (de medio segundo a un segundo) la primera vez que aparece un enemigo grande.
 - Medido solo en emuladores. En una consola real se espera que vaya algo más lento.
-- Solo se ha probado la versión 1.8.0 del juego.
+- Solo vale la versión normal y gratuita del juego (1.8.0). La *Supporters Edition* no: es una versión
+  distinta y más pesada, que necesitaría su propio trabajo de optimización. Quizá la miremos en el futuro,
+  para quien la tenga.
 
 ### Estructura
 
