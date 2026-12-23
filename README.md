@@ -170,7 +170,7 @@ the project is about.
 
 This is **homebrew**: unofficial software written by fans for a console that is no longer on sale. It
 is not licensed, approved or supported by SEGA. *SEGA* and *Dreamcast* are trademarks of SEGA Corporation.
-It was built with free tools (KallistiOS) and contains no SEGA code, libraries or BIOS.
+It was built with free tools (KallistiOS), without SEGA's official development kit.
 
 It is provided as it is, with no warranty of any kind. Use it at your own risk.
 
@@ -357,7 +357,7 @@ nombres se usan solo para decir de qué trata el proyecto.
 
 Esto es **homebrew**: software no oficial hecho por aficionados para una consola que ya no se vende. No
 tiene licencia, aprobación ni soporte de SEGA. *SEGA* y *Dreamcast* son marcas de SEGA Corporation. Está
-hecho con herramientas libres (KallistiOS) y no contiene código, bibliotecas ni BIOS de SEGA.
+hecho con herramientas libres (KallistiOS), sin el kit de desarrollo oficial de SEGA.
 
 Se ofrece tal cual, sin garantía de ningún tipo. Úsalo bajo tu responsabilidad.
 
