@@ -35198,6 +35198,57 @@ void openborMain(int argc, char **argv)
         {
             load_cached_background("data/bgs/logo", 0);
         }
+#ifdef DC
+        {
+            /* agradecimientos del port (8 s o hasta pulsar un boton), antes del logo del juego.
+               Las fuentes del juego no tienen '.' ni apostrofo: se dibujan como cuadritos. Linea vacia = medio salto. */
+            static const char *const dc_thanks[] = {
+                "GHOSTS'N DEMONS FOR DREAMCAST", "",
+                "ORIGINAL GAME BY BONUSJZ", "OPENBOR BY SENILE TEAM", "AND THE OPENBOR TEAM",
+                "DREAMCAST BASE BY SIZIOUS", "MADE WITH KALLISTIOS", "",
+                "THANK YOU ALL!", "",
+                "SEGASATURNO.COM" };
+            const int dc_f = 3, dc_n = (int)(sizeof(dc_thanks) / sizeof(dc_thanks[0])), dc_fh = fontheight(3) + 3, dc_pw = 6;
+            int dc_i, dc_k, dc_h = 0, dc_y, dc_white = _makecolour(232, 24, 24);
+            u32 dc_t0 = time;
+            for(dc_i = 0; dc_i < dc_n; dc_i++) dc_h += dc_thanks[dc_i][0] ? dc_fh : dc_fh / 2;
+            while(time < dc_t0 + GAME_SPEED * 8 && !(time > dc_t0 + GAME_SPEED / 2 && (bothnewkeys & (FLAG_ANYBUTTON | FLAG_ESC))))
+            {
+                clearscreen(background);
+                dc_y = (videomodes.vRes - dc_h) / 2;
+                for(dc_i = 0; dc_i < dc_n; dc_i++)
+                {
+                    const char *s = dc_thanks[dc_i];
+                    char seg[48];
+                    int w = 0, x, n;
+                    if(!s[0]) { dc_y += dc_fh / 2; continue; }
+                    for(dc_k = 0; s[dc_k]; )
+                    {
+                        if(s[dc_k] == '.' || s[dc_k] == '\'') { w += dc_pw; dc_k++; continue; }
+                        n = (int)strcspn(s + dc_k, ".'");
+                        memcpy(seg, s + dc_k, n); seg[n] = 0;
+                        w += font_string_width(dc_f, "%s", seg);
+                        dc_k += n;
+                    }
+                    x = (videomodes.hRes - w) / 2;
+                    for(dc_k = 0; s[dc_k]; )
+                    {
+                        if(s[dc_k] == '.')  { spriteq_add_box(x + 1, dc_y + dc_fh - 9, 3, 3, FONT_LAYER, dc_white, NULL); x += dc_pw; dc_k++; continue; }
+                        if(s[dc_k] == '\'') { spriteq_add_box(x + 1, dc_y + 2, 3, 5, FONT_LAYER, dc_white, NULL); x += dc_pw; dc_k++; continue; }
+                        n = (int)strcspn(s + dc_k, ".'");
+                        memcpy(seg, s + dc_k, n); seg[n] = 0;
+                        font_printf(x, dc_y, dc_f, 0, "%s", seg);
+                        x += font_string_width(dc_f, "%s", seg);
+                        dc_k += n;
+                    }
+                    dc_y += dc_fh;
+                }
+                update(0, 0);
+            }
+            time = 0;
+            load_cached_background("data/bgs/logo", 0);
+        }
+#endif
 
         while(time < GAME_SPEED * 6 && !(bothnewkeys & (FLAG_ANYBUTTON | FLAG_ESC)))
         {

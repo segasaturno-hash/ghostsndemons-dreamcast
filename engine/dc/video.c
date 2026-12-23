@@ -260,6 +260,11 @@ void dc_prof_mark(int slot)
 /* contador siempre visible: FPS reales (cuadros enviados al PVR por segundo), RAM y VRAM */
 extern int startup_done;
 void screen_printf(s_screen *screen, int x, int y, int which, char *format, ...);
+#ifdef DC_RELEASE
+#define DC_STATS 0     /* publicacion: sin contador de fps/RAM en pantalla */
+#else
+#define DC_STATS 1
+#endif
 static int stats_changed = 1;   /* los numeros del contador han cambiado (una vez por segundo): hay que redibujarlo */
 static int stats_nocount = 0;   /* solo pintar el texto, sin contar otro cuadro */
 static void stats_overlay(s_screen *src)
@@ -399,7 +404,7 @@ static int video_copy_screen_real(s_screen *src)
         pvr_wait_ready();
         c = timer_us_gettime64();
         dc_vwait_us += (unsigned)(c - b);
-        stats_pvr();
+        if(DC_STATS) stats_pvr();
         prof_acc[2] += b - a;
         prof_acc[3] += c - b;
         {
@@ -417,7 +422,7 @@ static int video_copy_screen_real(s_screen *src)
         pvr_list_begin(PVR_LIST_TR_POLY);
         dc_spr_draw_list(PVR_LIST_TR_POLY, dst_scale, dst_x0, dst_y0, br);
         if(dirty) screen_quad(&hdr_key, bright_col());
-        if(startup_done) stat_quad();
+        if(DC_STATS && startup_done) stat_quad();
         pvr_list_finish();
         m4 = timer_us_gettime64();
         pvr_scene_finish();
@@ -436,7 +441,7 @@ static int video_copy_screen_real(s_screen *src)
         }
         return 1;
     }
-    stats_overlay(src);
+    if(DC_STATS) stats_overlay(src);
     {
         uint64 a = timer_us_gettime64(), b, c;
         int layered = (bpp == 4 && dc_layers_queued());

@@ -422,7 +422,15 @@ static long dc_findhpos(const char *filename)
 
 static int dc_lookup(const char *filename, int *start, int *size)
 {
-    long hpos = dc_findhpos(filename);
+    long hpos;
+#ifdef DC_RELEASE
+    /* compilacion de publicacion: sin ayudas de prueba (inmunidad, arranque directo, piloto, trazas...). Todas son
+       ficheros data/dc*.txt; el unico que el juego necesita es data/dcnative.txt (sprites nativos). */
+    if(strncasecmp(filename, "data/dc", 7) == 0 && strlen(filename) > 4 &&
+       strcasecmp(filename + strlen(filename) - 4, ".txt") == 0 && strcasecmp(filename, "data/dcnative.txt") != 0)
+        return 0;
+#endif
+    hpos = dc_findhpos(filename);
     if(hpos < 0) return 0;
     *start = readlsb32(pak_header + hpos + 4);
     *size = readlsb32(pak_header + hpos + 8);
