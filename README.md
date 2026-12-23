@@ -30,8 +30,8 @@ and the sound.
 **This repository does not contain the game.** You need your own copy, which is free on
 [BonusJZ's page](https://bonusjz.itch.io/ghostsn-demons).
 
-A project from **[segasaturno.com](https://www.segasaturno.com)**, the Spanish SEGA Saturn and Dreamcast
-community.
+A project from **[segasaturno.com](https://www.segasaturno.com)**, the Spanish-language retro gaming
+community, online for more than 20 years, with a special fondness for SEGA and its old machines.
 
 > **Beta — testers wanted.** As far as we know, the game can be played from start to finish, but it has
 > not been tested in depth on real Dreamcast hardware. If you play it, please open an issue with what you
@@ -212,8 +212,8 @@ sonidos.
 **Este repositorio no contiene el juego.** Necesitas tu propia copia, que es gratuita en la
 [página de BonusJZ](https://bonusjz.itch.io/ghostsn-demons).
 
-Un proyecto de **[segasaturno.com](https://www.segasaturno.com)**, la comunidad en español de SEGA Saturn y
-Dreamcast.
+Un proyecto de **[segasaturno.com](https://www.segasaturno.com)**, la comunidad en español de videojuegos
+retro con más de 20 años online y un cariño especial por SEGA y sus viejas máquinas.
 
 > **Beta — se buscan betatesters.** El juego, según creemos, funciona de principio a fin, pero todavía no
 > se ha probado a fondo en una Dreamcast real. Si lo juegas, abre una *issue* contando lo que hayas
