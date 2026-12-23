@@ -40,11 +40,12 @@ of the Open Source Initiative. It is a plain-language licence written for this p
 
 Licencia gratuita no comercial, version 1.0 (resumen en espanol; el texto en ingles es el que vale)
 
-Cubre SOLO el codigo escrito para este port a Dreamcast (herramientas de goody-dc/tools, scripts de montaje y parches del
-guion para Dreamcast), no los graficos, la musica, los efectos ni el guion del juego (de sus autores) ni el motor BennuGD2
-u otras partes de terceros, que conservan sus licencias. Es un proyecto aficionado, gratuito y hecho por diversion: puedes
+Cubre SOLO lo escrito para este port de Ghosts'n Demons a Dreamcast (cambios del motor para Dreamcast y de
+compatibilidad, herramientas y scripts de gnd/ y el generador de discos de docs/). NO cubre el motor OpenBOR, que conserva
+su licencia BSD (ver LICENSE), ni KallistiOS ni otras partes de terceros, ni Ghosts'n Demons, que es de BonusJZ y no esta
+en este repositorio. Es un proyecto aficionado, gratuito y hecho por diversion: puedes
 usarlo, estudiarlo, modificarlo y compartirlo, pero NO venderlo ni cobrar por el (tampoco por los discos GDI / CDI hechos
 con el), ni meterlo en productos de pago ni distribuirlo con publicidad; solo se admite cubrir el coste del soporte fisico y
 el envio. Hay que mantener la licencia y el credito del autor, indicar si una version esta modificada y compartir las
-versiones modificadas con su codigo y esta misma licencia. Proyecto independiente, sin relacion con Opera Soft, Coptron
-Games ni SEGA. Se ofrece "tal cual", sin garantia, y el autor no responde de danos de ningun tipo.
+versiones modificadas con su codigo y esta misma licencia. Proyecto independiente, sin relacion con BonusJZ, Capcom,
+OpenBOR ni SEGA. Se ofrece "tal cual", sin garantia, y el autor no responde de danos de ningun tipo.
