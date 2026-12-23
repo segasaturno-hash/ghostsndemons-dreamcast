@@ -35208,8 +35208,8 @@ void openborMain(int argc, char **argv)
                 "DREAMCAST BASE BY SIZIOUS", "MADE WITH KALLISTIOS", "",
                 "THANK YOU ALL!", "",
                 "SEGASATURNO.COM" };
-            const int dc_f = 3, dc_n = (int)(sizeof(dc_thanks) / sizeof(dc_thanks[0])), dc_fh = fontheight(3) + 3, dc_pw = 6;
-            int dc_i, dc_k, dc_h = 0, dc_y, dc_white = _makecolour(232, 24, 24);
+            const int dc_n = (int)(sizeof(dc_thanks) / sizeof(dc_thanks[0])), dc_fh = fontheight(3) + 3, dc_pw = 6;
+            int dc_i, dc_k, dc_h = 0, dc_y, dc_f, dc_white;
             u32 dc_t0 = time;
             for(dc_i = 0; dc_i < dc_n; dc_i++) dc_h += dc_thanks[dc_i][0] ? dc_fh : dc_fh / 2;
             while(time < dc_t0 + GAME_SPEED * 8 && !(time > dc_t0 + GAME_SPEED / 2 && (bothnewkeys & (FLAG_ANYBUTTON | FLAG_ESC))))
@@ -35222,6 +35222,8 @@ void openborMain(int argc, char **argv)
                     char seg[48];
                     int w = 0, x, n;
                     if(!s[0]) { dc_y += dc_fh / 2; continue; }
+                    dc_f = dc_i == dc_n - 1 ? 7 : 3;             /* la web, en la fuente dorada; el resto, en la roja */
+                    dc_white = dc_i == dc_n - 1 ? _makecolour(238, 204, 0) : _makecolour(232, 24, 24);
                     for(dc_k = 0; s[dc_k]; )
                     {
                         if(s[dc_k] == '.' || s[dc_k] == '\'') { w += dc_pw; dc_k++; continue; }
