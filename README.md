@@ -139,7 +139,7 @@ part of stage 4, with 130, from 47 to 58-59.
 - **Music** is read ahead by a separate thread, so it no longer stutters when the disc is busy.
 - **Each model's files sit together on the disc**, so they are read in one go. On a CD-R the game is
   placed towards the outer edge, where the drive reads faster. The image is sized for a 74-minute / 650 MB
-  CD-R with 10 MB left free, so it fits on any CD-R, 650 or 700 MB.
+  CD-R, so it fits on any CD-R, 650 or 700 MB.
 
 #### 6. The disc maker
 
@@ -345,7 +345,7 @@ más cargado de la fase 4, con 130, de 47 a 58-59.
 - **La música** la lee por adelantado un hilo aparte, y ya no se entrecorta cuando el lector está ocupado.
 - **Los ficheros de cada modelo van juntos en el disco**, para leerlos de una vez. En CD-R el juego se
   coloca hacia el borde exterior, donde el lector lee más rápido. La imagen está medida para un CD-R de
-  74 minutos / 650 MB dejando 10 MB libres, así que cabe en cualquier CD-R, de 650 o de 700 MB.
+  74 minutos / 650 MB, así que cabe en cualquier CD-R, de 650 o de 700 MB.
 
 #### 6. El generador de discos
 
