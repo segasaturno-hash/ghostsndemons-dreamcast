@@ -169,6 +169,13 @@ unsigned long getPad(int port)
 	cont_state_t *cont;
 	if((caddr = maple_enum_type(port, MAPLE_FUNC_CONTROLLER)) == NULL) goto DONE;
 	if((cont = maple_dev_status(caddr)) == NULL) goto DONE;
+	/* reinicio suave de Dreamcast: A+B+X+Y+Start a la vez devuelve al menu de la consola */
+	if((cont->buttons & (CONT_A | CONT_B | CONT_X | CONT_Y | CONT_START)) == (CONT_A | CONT_B | CONT_X | CONT_Y | CONT_START))
+	{
+		extern void arch_menu(void);
+		printf("[dc] reinicio suave (A+B+X+Y+Start)\n");
+		arch_menu();
+	}
 	if(cont->buttons & CONT_DPAD_UP)	 btns |= DC_DPAD_UP;
 	if(cont->buttons & CONT_DPAD_RIGHT)  btns |= DC_DPAD_RIGHT;
 	if(cont->buttons & CONT_DPAD_DOWN)   btns |= DC_DPAD_DOWN;

@@ -5700,6 +5700,11 @@ static void compat_mark_shared(s_model *except)
         {
             s_anim *a = m->animation[i];
             if(!a) continue;
+            if(a->numframes < 0 || a->numframes > 4000 || !a->sprite)
+            {
+                printf("[marca] modelo %d '%s' anim %d sospechosa: %p numframes %d\n", c, m->name ? m->name : "?", i, (void *)a, a->numframes);
+                continue;
+            }
             for(f = 0; f < a->numframes; f++) compat_mark_sprite(a->sprite[f]);
         }
     }
@@ -5789,6 +5794,31 @@ int free_model(s_model *model)
         return 0;
     }
     printf("Unload '%s' ", model->name);
+
+#ifdef DC
+    /* compat-prestadas: al cambiar de modelo (set_model_ex) el nuevo toma prestadas del anterior las animaciones
+       que no tiene (Arthur las toma de Arthur2). Al descargar aqui el dueno, esos punteros quedaban apuntando a
+       memoria liberada: al acabar la partida el recorrido de sprites compartidos leia basura y el juego se quedaba
+       en negro. Se quitan los prestamos de los demas modelos; se vuelven a tomar en el siguiente cambio de modelo. */
+    if(hasFreetype(model, MF_ANIMLIST))
+    {
+        int pc, pi, pn = 0;
+        for(pc = 0; pc < models_cached; pc++)
+        {
+            s_model *pm = model_cache[pc].model;
+            if(!pm || pm == model || !pm->animation) continue;
+            for(pi = 0; pi < max_animations; pi++)
+            {
+                if(pm->animation[pi] && pm->animation[pi]->model_index == model->index)
+                {
+                    pm->animation[pi] = NULL;
+                    pn++;
+                }
+            }
+        }
+        if(pn) printf("(%d animaciones prestadas retiradas) ", pn);
+    }
+#endif
 
     if(hasFreetype(model, MF_ANIMLIST))
     {
@@ -33806,7 +33836,9 @@ void sound_options()
         _menutext((selector == 3), col2, 1, (savedata.usemusic ? Tr("Enabled") : Tr("Disabled")));
         _menutext((selector == 4), col1, 2, Tr("Show Titles:"));
         _menutext((selector == 4), col2, 2, (savedata.showtitles ? Tr("Yes") : Tr("No")));
+#ifndef DC      /* DC: la frecuencia y los bits de mezcla son fijos (22050/16); el menu no se ofrece */
         _menutext((selector == 5), col1, 3, Tr("Advanced Options..."));
+#endif
         _menutextm((selector == 6), 6, 0, Tr("Back"));
 
         update((level != NULL), 0);
@@ -33815,6 +33847,16 @@ void sound_options()
         {
             quit = 1;
         }
+#ifdef DC
+        if(selector == 4 && (bothnewkeys & FLAG_MOVEDOWN))
+        {
+            ++selector;     /* salta la entrada oculta */
+        }
+        if(selector == 6 && (bothnewkeys & FLAG_MOVEUP))
+        {
+            --selector;
+        }
+#endif
         if(bothnewkeys & FLAG_MOVEUP)
         {
             --selector;

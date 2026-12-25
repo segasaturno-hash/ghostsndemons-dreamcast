@@ -110,7 +110,7 @@ static void *wd_thread(void *arg)
     {
         thd_sleep(1000);
         if(dc_hb != last) { last = dc_hb; stuck = 0; continue; }
-        if(++stuck == 3 && wd_main)
+        if((++stuck % 15) == 3 && wd_main)
         {
             unsigned *sp = (unsigned *)wd_main->context.r[15];
             int i, n = 0;
