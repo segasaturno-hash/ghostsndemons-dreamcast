@@ -166,7 +166,7 @@ The disc maker always uses the latest engine: to get these fixes, just make your
 - Removed the frequency and bits option from the sound menu; it had no effect on Dreamcast (mixing is
   always at 22,050 Hz).
 
-**25 December 2026**
+**23 December 2026**
 
 - Fixed: in the intro, Arthur stayed seated when the princess is kidnapped.
 - Stage music now starts when loading finishes, not during it.
@@ -373,7 +373,7 @@ crear el disco.
 - Quitada del menú de sonido la opción de frecuencia y bits, que en Dreamcast no tenía efecto (la mezcla va
   siempre a 22 050 Hz).
 
-**25 de diciembre de 2026**
+**23 de diciembre de 2026**
 
 - Corregido: en la presentación, Arthur se quedaba sentado cuando secuestran a la princesa.
 - La música de cada fase empieza al acabar la carga, no durante ella.
