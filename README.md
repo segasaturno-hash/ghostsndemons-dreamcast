@@ -155,6 +155,23 @@ line tools in [`gnd/tools`](gnd/tools).
   different, heavier build that would need its own optimisation work. We may look at it in the future, for
   people who own it.
 
+### Changelog
+
+The disc maker always uses the latest engine: to get these fixes, just make your disc again.
+
+**26 December 2026**
+
+- Fixed: the game stayed on a black screen when the game ended (after losing the last life).
+- New: soft reset with A+B+X+Y+Start, which exits to the console menu.
+- Removed the frequency and bits option from the sound menu; it had no effect on Dreamcast (mixing is
+  always at 22,050 Hz).
+
+**25 December 2026**
+
+- Fixed: in the intro, Arthur stayed seated when the princess is kidnapped.
+- Stage music now starts when loading finishes, not during it.
+- The CDI image now fits any CD-R, 650 or 700 MB, with 10 MB to spare.
+
 ### Layout
 
 ```
@@ -343,6 +360,24 @@ herramientas de línea de órdenes de [`gnd/tools`](gnd/tools).
 - Solo vale la versión normal y gratuita del juego (1.8.0). La *Supporters Edition* no: es una versión
   distinta y más pesada, que necesitaría su propio trabajo de optimización. Quizá la miremos en el futuro,
   para quien la tenga.
+
+### Historial de cambios
+
+El generador siempre monta el disco con el motor más reciente: para tener estos arreglos basta con volver a
+crear el disco.
+
+**26 de diciembre de 2026**
+
+- Corregido: el juego se quedaba en negro al terminar la partida (tras perder la última vida).
+- Nuevo: reinicio suave con A+B+X+Y+Start, que sale al menú de la consola.
+- Quitada del menú de sonido la opción de frecuencia y bits, que en Dreamcast no tenía efecto (la mezcla va
+  siempre a 22 050 Hz).
+
+**25 de diciembre de 2026**
+
+- Corregido: en la presentación, Arthur se quedaba sentado cuando secuestran a la princesa.
+- La música de cada fase empieza al acabar la carga, no durante ella.
+- La imagen CDI cabe ahora en cualquier CD-R, de 650 o de 700 MB, con 10 MB libres.
 
 ### Estructura
 
