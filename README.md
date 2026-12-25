@@ -170,7 +170,7 @@ The disc maker always uses the latest engine: to get these fixes, just make your
 
 - Fixed: in the intro, Arthur stayed seated when the princess is kidnapped.
 - Stage music now starts when loading finishes, not during it.
-- The CDI image now fits any CD-R, 650 or 700 MB, with 10 MB to spare.
+- The CDI image now fits any CD-R, 650 or 700 MB.
 
 ### Layout
 
@@ -377,7 +377,7 @@ crear el disco.
 
 - Corregido: en la presentación, Arthur se quedaba sentado cuando secuestran a la princesa.
 - La música de cada fase empieza al acabar la carga, no durante ella.
-- La imagen CDI cabe ahora en cualquier CD-R, de 650 o de 700 MB, con 10 MB libres.
+- La imagen CDI cabe ahora en cualquier CD-R, de 650 o de 700 MB.
 
 ### Estructura
 
