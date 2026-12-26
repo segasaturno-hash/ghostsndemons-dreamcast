@@ -167,6 +167,8 @@ The disc maker always uses the latest engine: to get these fixes, just make your
 - New: VMU saving (5 blocks, first memory card on controller A): options, high scores and the KING (PRO)
   difficulty unlock, which was never unlocked on Dreamcast before.
 - New: Jump Pack vibration when you are hit and when you die (strength not yet tuned on a real console).
+- Fixed: sound balance. Sound effects were far too loud compared with the music (about 18 dB more than in
+  the PC version) and distorted when several played at once; the music/effects balance now matches PC.
 - Removed the frequency and bits option from the sound menu; it had no effect on Dreamcast (mixing is
   always at 22,050 Hz).
 
@@ -378,6 +380,8 @@ crear el disco.
 - Nuevo: guardado en la VMU (5 bloques, primera tarjeta del mando A): opciones, puntuaciones y el desbloqueo
   de la dificultad KING (PRO), que antes no se desbloqueaba nunca en Dreamcast.
 - Nuevo: vibración del Jump Pack al recibir un golpe y al morir (fuerza aún sin ajustar en consola real).
+- Corregido: equilibrio del sonido. Los efectos sonaban demasiado fuertes respecto a la música (unos 18 dB
+  más que en PC) y distorsionaban al coincidir varios; la proporción música/efectos es ahora la de PC.
 - Quitada del menú de sonido la opción de frecuencia y bits, que en Dreamcast no tenía efecto (la mezcla va
   siempre a 22 050 Hz).
 
