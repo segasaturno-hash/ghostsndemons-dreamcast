@@ -100,6 +100,7 @@ int control_scankey();
 char* control_getkeyname(unsigned int keycode);
 void control_update(s_playercontrols ** playercontrols, int numplayers);
 void control_rumble(int port, int msec);
+void dc_rumble(int port, int kind);   /* 1 = golpe (pierde la armadura), 2 = muerte */
 unsigned long getPad(int port);
 
 extern int dcpad_rumblepower[4];
