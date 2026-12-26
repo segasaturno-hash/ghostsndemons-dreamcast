@@ -169,6 +169,10 @@ The disc maker always uses the latest engine: to get these fixes, just make your
 - New: Jump Pack vibration when you are hit and when you die (strength not yet tuned on a real console).
 - Fixed: sound balance. Sound effects were far too loud compared with the music (about 18 dB more than in
   the PC version) and distorted when several played at once; the music/effects balance now matches PC.
+- New default controls: X attack, A jump, B dodge, Y gesture, L trigger HUD/scanlines, R trigger basic
+  shot, Start pause. Everything important is on the face buttons, so it also works with an arcade stick.
+  Before, the game's main attack was on the R trigger. You can still change them in Options; button
+  settings saved with the old layout are reset once.
 - Removed the frequency and bits option from the sound menu; it had no effect on Dreamcast (mixing is
   always at 22,050 Hz).
 
@@ -382,6 +386,10 @@ crear el disco.
 - Nuevo: vibración del Jump Pack al recibir un golpe y al morir (fuerza aún sin ajustar en consola real).
 - Corregido: equilibrio del sonido. Los efectos sonaban demasiado fuertes respecto a la música (unos 18 dB
   más que en PC) y distorsionaban al coincidir varios; la proporción música/efectos es ahora la de PC.
+- Nuevos controles de fábrica: X atacar, A saltar, B esquivar, Y gesto, gatillo L marcador/líneas, gatillo R
+  disparo básico, Start pausa. Lo importante queda en los botones frontales, así que sirve también con un
+  arcade stick. Antes el ataque principal del juego estaba en el gatillo R. Se pueden seguir cambiando en
+  Opciones; los botones guardados con el reparto anterior se restablecen una vez.
 - Quitada del menú de sonido la opción de frecuencia y bits, que en Dreamcast no tenía efecto (la mezcla va
   siempre a 22 050 Hz).
 
