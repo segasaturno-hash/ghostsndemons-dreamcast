@@ -803,7 +803,21 @@ static int mixtoDMAhigh(unsigned int *mbuf, unsigned short *dbuf, int dmaoffs, i
 // Mixers: mix (16-bit) in the mixbuffer, then write to DMA memory (see above).
 // The mixing code handles fixed-point conversion and looping.
 
+#ifdef DC
+/* compat-niveles. En PC todo pasa por este mezclador: cada fuente sale a 1/8 (MIXSHIFT 3), la musica con
+   ganancia musicvol/64 (100/64 de fabrica) y los efectos con 64/64. En Dreamcast los efectos los reproduce
+   la AICA y solo la musica pasa por aqui: con el efecto a volumen 255 y la musica a 1/8 los efectos sonaban
+   18 dB mas fuertes respecto a la musica que en PC (medido en una captura: musica con picos de -18 dBFS,
+   efectos a 0 dBFS y saturando al coincidir varios).
+   Ahora: salida del mezclador x 41/128 (musica de fabrica = 0,50 de la escala) y efectos de la AICA a
+   82/255 (0,32): la misma proporcion musica/efectos que en PC (1,56), todo 12 dB mas alto que el PC en
+   crudo y con 6 dB de margen para que varios efectos a la vez no saturen. */
+#define DC_MIX_NUM 41
+#define DC_MIX_SH  7
+#define DC_FX_VOL  82
+#endif
 static int dmamixpos;
+int compat_nomusic = 0;
 
 // Input: number of input samples to mix
 static void mixaudio(unsigned int todo)
@@ -825,6 +839,9 @@ static void mixaudio(unsigned int todo)
         fp_period = musicchannel.fp_period;
         lvolume = musicchannel.volume[0];
         rvolume = musicchannel.volume[1];
+#ifdef DC
+        if(compat_nomusic) lvolume = rvolume = 0;   /* SOLO pruebas: data/dcnomusic.txt */
+#endif
 
         // Mix it
         for(i = 0; i < (int)todo;)
@@ -1018,7 +1035,12 @@ void update_sample(unsigned char *buf, int size)
         unsigned short *dst = (unsigned short *)buf;
         for(i = 0; i < todo; i++)
         {
+#ifdef DC
+            /* compat-niveles: ver DC_MIX_NUM mas arriba */
+            u = (((mixbuf[i] - (0x8000 << MIXSHIFT)) * DC_MIX_NUM) >> DC_MIX_SH) + 0x8000;
+#else
             u = mixbuf[i] >> MIXSHIFT;
+#endif
             if (u < 0)
             {
                 u = 0;
@@ -1155,7 +1177,7 @@ int sound_play_sample(int samplenum, unsigned int priority, int lvolume, int rvo
     {
         /* efecto largo: a un stream ADPCM libre (si los dos estan ocupados, no suena: contado) */
         samplestruct *sm = &soundcache[samplenum].sample;
-        int s, vol = (lvolume > rvolume ? lvolume : rvolume) * 255 / MAXVOLUME;
+        int s, vol = (lvolume > rvolume ? lvolume : rvolume) * DC_FX_VOL / MAXVOLUME;
         if(loop)
         {
             compat_lfx_noloop++;        /* sin cuerpo de bucle: suena una vez */
@@ -1209,7 +1231,7 @@ int sound_play_sample(int samplenum, unsigned int priority, int lvolume, int rvo
     {
         sfx_play_data_t d;
         samplestruct *sm = &soundcache[samplenum].sample;
-        int vol = (lvolume > rvolume ? lvolume : rvolume) * 255 / MAXVOLUME;
+        int vol = (lvolume > rvolume ? lvolume : rvolume) * DC_FX_VOL / MAXVOLUME;
         int ac;
         memset(&d, 0, sizeof(d));
         d.chn = -1;
