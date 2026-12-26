@@ -48,6 +48,24 @@ Everything runs in your browser, on your computer. Nothing is uploaded. It takes
 needs roughly 1 GB of free memory, so use a computer rather than a phone. The port was made and tested
 with version 1.8.0 of the game.
 
+### Controls
+
+| Button | Action |
+|---|---|
+| D-pad / analog stick | Move (down: crouch, up/down: look around) |
+| X | Attack (with up: sword) |
+| A | Jump (press again in the air: double jump) |
+| B | Dodge |
+| Y | Gesture (hold it with a direction on the loading screen to pick your starting weapon) |
+| L trigger | Show / hide the HUD and scanlines |
+| R trigger | Basic shot |
+| Start | Pause |
+| A+B+X+Y+Start | Soft reset (back to the console menu) |
+
+Everything important is on the face buttons, so an arcade stick works too. The buttons can be changed in
+Options > Control options; with a memory card in controller A, options, high scores and the PRO difficulty
+unlock are saved (5 blocks). The in-game "How to play" screens explain the moves.
+
 ### The problem: 205 MB for a 16 MB console
 
 | | PC | Dreamcast |
@@ -259,6 +277,25 @@ retro con más de 20 años online y un cariño especial por SEGA y sus viejas m�
 Todo se hace en tu navegador, en tu ordenador. No se sube nada a internet. Tarda unos tres minutos y
 necesita más o menos 1 GB de memoria libre, así que mejor en un ordenador que en un móvil. El port se ha
 hecho y probado con la versión 1.8.0 del juego.
+
+### Controles
+
+| Botón | Acción |
+|---|---|
+| Cruceta / stick analógico | Mover (abajo: agacharse; arriba/abajo: mirar alrededor) |
+| X | Atacar (con arriba: espada) |
+| A | Saltar (otra vez en el aire: doble salto) |
+| B | Esquivar |
+| Y | Gesto (mantenlo con una dirección en la pantalla de carga para elegir el arma inicial) |
+| Gatillo L | Mostrar / ocultar el marcador y las líneas |
+| Gatillo R | Disparo básico |
+| Start | Pausa |
+| A+B+X+Y+Start | Reinicio suave (vuelve al menú de la consola) |
+
+Lo importante está en los botones frontales, así que también sirve un arcade stick. Los botones se pueden
+cambiar en Options > Control options; con una tarjeta de memoria en el mando A se guardan las opciones, las
+puntuaciones y el desbloqueo de la dificultad PRO (5 bloques). Las pantallas «How to play» del juego explican
+los movimientos.
 
 ### El problema: 205 MB para una consola de 16 MB
 
