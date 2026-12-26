@@ -3073,8 +3073,28 @@ void clearsettings()
 }
 
 
+#ifdef DC
+#include "dc/dcsave.h"
+_Static_assert(sizeof(s_savedata) + sizeof(s_savescore) <= DCS_BLOB, "dcsave: DCS_BLOB pequeno");
+/* compat-vmu: ultima copia de las opciones leida o escrita, para no escribir en la VMU si no han cambiado */
+static s_savedata dc_set_last;
+static int dc_set_last_ok = 0;
+#endif
+
 void savesettings()
 {
+#ifdef DC
+    /* savedata.logo es un contador que el motor sube en cada arranque: no cuenta como cambio
+       (si contara, se escribiria en la VMU cada vez que se enciende la consola) */
+    dc_set_last.logo = savedata.logo;
+    if(dc_set_last_ok && memcmp(&dc_set_last, &savedata, sizeof(savedata)) == 0)
+    {
+        return;
+    }
+    dcsave_put_settings(&savedata, sizeof(savedata));
+    dc_set_last = savedata;
+    dc_set_last_ok = 1;
+#endif
 #ifndef DC
     FILE *handle = NULL;
     char path[128] = {""};
@@ -3138,6 +3158,20 @@ void loadsettings()
     }
 #else
     clearsettings();
+    {
+        /* compat-vmu: opciones guardadas en la tarjeta. La frecuencia y los bits de sonido son fijos en DC. */
+        s_savedata t;
+        unsigned rate = savedata.soundrate;
+        int bits = savedata.soundbits;
+        if(dcsave_get_settings(&t, sizeof(t)) && t.compatibleversion == COMPATIBLEVERSION)
+        {
+            savedata = t;
+            savedata.soundrate = rate;
+            savedata.soundbits = bits;
+        }
+        dc_set_last = savedata;
+        dc_set_last_ok = 1;
+    }
 #endif
 }
 
@@ -3207,6 +3241,19 @@ int saveGameFile()
     fclose(handle);
     return 1;
 #else
+    {
+        /* compat-vmu: el juego no deja guardar partida (cansave 0); solo cuenta cuantas veces se ha
+           terminado cada dificultad, que es lo que desbloquea los modos "ifcomplete" */
+        int i;
+        for(i = 0; savelevel && i < num_difficulties && i < DCS_MAX_SETS; i++)
+        {
+            if(savelevel[i].times_completed > dcsave_get_done(i))
+            {
+                dcsave_put_done(i, savelevel[i].times_completed);
+            }
+        }
+        dcsave_flush();
+    }
     return 1;
 #endif
 }
@@ -3244,6 +3291,15 @@ int loadGameFile()
     return result;
 #else
     clearSavedGame();
+    {
+        int i;
+        bonus = 0;
+        for(i = 0; savelevel && i < num_difficulties && i < DCS_MAX_SETS; i++)
+        {
+            savelevel[i].times_completed = dcsave_get_done(i);
+            bonus += savelevel[i].times_completed;
+        }
+    }
     return 0;
 #endif
 }
@@ -3267,6 +3323,7 @@ int saveHighScoreFile()
     fclose(handle);
     return 1;
 #else
+    dcsave_put_scores(&savescore, sizeof(savescore), sizeof(savedata));
     return 1;
 #endif
 }
@@ -3296,6 +3353,11 @@ int loadHighScoreFile()
     }
     return 1;
 #else
+    clearHighScore();
+    if(dcsave_get_scores(&savescore, sizeof(savescore)) && savescore.compatibleversion == CV_HIGH_SCORE)
+    {
+        return 1;
+    }
     clearHighScore();
     return 0;
 #endif
@@ -22418,6 +22480,9 @@ int common_takedamage(entity *other, s_attack *attack)
     if(self->modeldata.type & TYPE_PLAYER)
     {
         control_rumble(self->playerindex, attack->attack_force * 3);
+#ifdef DC
+        dc_rumble(self->playerindex, (self->dead || self->health <= 0) ? 2 : 1);
+#endif
     }
     if(self->position.y <= PIT_DEPTH && self->dead)
     {
@@ -22505,6 +22570,9 @@ int common_takedamage(entity *other, s_attack *attack)
         if(self->modeldata.type & TYPE_PLAYER)
         {
             control_rumble(self->playerindex, attack->attack_force * 3);
+#ifdef DC
+            dc_rumble(self->playerindex, (self->dead || self->health <= 0) ? 2 : 1);
+#endif
         }
     }
     else if(attack->grab && !attack->no_pain)
@@ -25893,6 +25961,9 @@ void suicide()
 void player_die()
 {
     int playerindex = self->playerindex;
+#ifdef DC
+    dc_rumble(playerindex, 2);      /* cualquier muerte (golpe, foso, tiempo) */
+#endif
     if(!livescheat)
     {
         --player[playerindex].lives;

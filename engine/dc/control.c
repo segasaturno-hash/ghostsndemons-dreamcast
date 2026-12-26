@@ -162,6 +162,31 @@ void control_rumble(int port, int msec)
 	dcpad_rumblepower[port] = msec;
 }
 
+/* Vibracion del Jump Pack (Puru Puru). La potencia va de 1 a 7; aqui se usan dos efectos fijos:
+   golpe (pierde la armadura) = sacudida media y corta; muerte = potencia maxima y mas larga.
+   Las llamadas genericas del motor (control_rumble: tambien vibra al ACERTAR a un enemigo) no se envian. */
+void dc_rumble(int port, int kind)
+{
+	maple_device_t *dev;
+	purupuru_effect_t fx;
+	int u;
+	if(port < 0 || port > 3) return;
+	printf("[vibra] mando %d tipo %d\n", port, kind);
+	for(u = 1; u <= 5; u++)
+	{
+		dev = maple_enum_dev(port, u);
+		if(!dev || !(dev->info.functions & MAPLE_FUNC_PURUPURU)) continue;
+		fx.raw = 0;
+		fx.cont = false;
+		fx.motor = 1;
+		fx.fpow = (kind == 2) ? 7 : 4;
+		fx.freq = 21;
+		fx.inc = (kind == 2) ? 60 : 20;
+		purupuru_rumble(dev, &fx);
+		return;
+	}
+}
+
 unsigned long getPad(int port)
 {
 	unsigned long btns=0;

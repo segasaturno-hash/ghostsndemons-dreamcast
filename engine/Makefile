@@ -430,7 +430,7 @@ endif
 
 
 ifdef BUILD_DC
-GAME_CONSOLE    = dc/dcport.o dc/dc_cdrom.o dc/dc_readahead.o dc/dclayers.o dc/dcsprites.o                                                                     \
+GAME_CONSOLE    = dc/dcport.o dc/dcsave.o dc/dc_cdrom.o dc/dc_readahead.o dc/dclayers.o dc/dcsprites.o                                                                     \
                   dc/bios.o                                                                         \
                   dc/gdrom.o                                                                        \
                   dc/timer.o                                                                        \
