@@ -3165,9 +3165,15 @@ void loadsettings()
         int bits = savedata.soundbits;
         if(dcsave_get_settings(&t, sizeof(t)) && t.compatibleversion == COMPATIBLEVERSION)
         {
+            s_savedata def = savedata;      /* valores de fabrica */
             savedata = t;
             savedata.soundrate = rate;
             savedata.soundbits = bits;
+            if(!dcsave_keys_current())
+            {
+                /* guardado con un reparto de fabrica anterior: los botones vuelven al de ahora (una vez) */
+                memcpy(savedata.keys, def.keys, sizeof(savedata.keys));
+            }
         }
         dc_set_last = savedata;
         dc_set_last_ok = 1;
@@ -30695,6 +30701,21 @@ void inputrefresh()
                     if((mn_c % 120) == 0) { pl->keys |= FLAG_ATTACK; pl->newkeys |= FLAG_ATTACK; }
                 }
             }
+        }
+#endif
+#ifdef DC
+        {
+            /* SOLO pruebas (data/dckeys.txt): traza de cada pulsacion nueva, para comprobar el reparto del mando */
+            static int kt = -1;
+            if(kt < 0) kt = testpackfile("data/dckeys.txt", packfile) >= 0;
+            if(kt && pl->newkeys)
+                printf("[tecla] j%d:%s%s%s%s%s%s%s%s%s%s%s\n", p,
+                       (pl->newkeys & FLAG_MOVEUP) ? " arriba" : "", (pl->newkeys & FLAG_MOVEDOWN) ? " abajo" : "",
+                       (pl->newkeys & FLAG_MOVELEFT) ? " izq" : "", (pl->newkeys & FLAG_MOVERIGHT) ? " der" : "",
+                       (pl->newkeys & FLAG_ATTACK) ? " ataque1(basico)" : "", (pl->newkeys & FLAG_ATTACK2) ? " ataque2(gesto)" : "",
+                       (pl->newkeys & FLAG_ATTACK3) ? " ataque3(esquivar)" : "", (pl->newkeys & FLAG_ATTACK4) ? " ataque4(ATAQUE)" : "",
+                       (pl->newkeys & FLAG_JUMP) ? " salto" : "", (pl->newkeys & FLAG_SPECIAL) ? " special(marcador)" : "",
+                       (pl->newkeys & FLAG_START) ? " start" : "");
         }
 #endif
         pl->playkeys |= pl->newkeys;

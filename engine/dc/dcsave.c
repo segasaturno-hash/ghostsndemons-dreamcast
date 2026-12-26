@@ -21,7 +21,7 @@ typedef struct
 {
     unsigned magic;
     unsigned set_size, score_size;      /* tamanos de las estructuras del motor: si cambian, se descarta */
-    unsigned char has_set, has_score, has_done, pad;
+    unsigned char has_set, has_score, has_done, keyver;
     unsigned done[DCS_MAX_SETS];
     unsigned char blob[DCS_BLOB];       /* opciones y, a continuacion, puntuaciones */
 } dcs_data_t;
@@ -174,6 +174,7 @@ void dcsave_put_settings(const void *src, unsigned size)
     memcpy(cur.blob, src, size);
     cur.set_size = size;
     cur.has_set = 1;
+    cur.keyver = DCS_KEYVER;
     flush();
 }
 
@@ -215,4 +216,10 @@ void dcsave_flush(void)
 {
     load_once();
     flush();
+}
+
+int dcsave_keys_current(void)
+{
+    load_once();
+    return cur.keyver == DCS_KEYVER;
 }

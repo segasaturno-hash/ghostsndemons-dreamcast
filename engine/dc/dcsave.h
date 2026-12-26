@@ -11,5 +11,7 @@ void dcsave_put_scores(const void *src, unsigned size, unsigned set_size);
 unsigned dcsave_get_done(int set);                              /* veces terminada cada dificultad */
 void dcsave_put_done(int set, unsigned times);
 void dcsave_flush(void);
+#define DCS_KEYVER 1    /* version del reparto de botones de fabrica: al subirla, los botones guardados se descartan una vez */
+int dcsave_keys_current(void);                                  /* 1 si los botones guardados son de este reparto */
 
 #endif
