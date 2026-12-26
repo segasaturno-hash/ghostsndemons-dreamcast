@@ -164,6 +164,9 @@ The disc maker always uses the latest engine: to get these fixes, just make your
 - Fixed: the game stayed on a black screen when the game ended (after losing the last life).
 - Fixed: a memory error after finishing a stage that could cause random freezes in maps and menus.
 - New: soft reset with A+B+X+Y+Start, which exits to the console menu.
+- New: VMU saving (5 blocks, first memory card on controller A): options, high scores and the KING (PRO)
+  difficulty unlock, which was never unlocked on Dreamcast before.
+- New: Jump Pack vibration when you are hit and when you die (strength not yet tuned on a real console).
 - Removed the frequency and bits option from the sound menu; it had no effect on Dreamcast (mixing is
   always at 22,050 Hz).
 
@@ -372,6 +375,9 @@ crear el disco.
 - Corregido: el juego se quedaba en negro al terminar la partida (tras perder la última vida).
 - Corregido: un error de memoria al acabar una fase que podía dar cuelgues aleatorios en mapas y menús.
 - Nuevo: reinicio suave con A+B+X+Y+Start, que sale al menú de la consola.
+- Nuevo: guardado en la VMU (5 bloques, primera tarjeta del mando A): opciones, puntuaciones y el desbloqueo
+  de la dificultad KING (PRO), que antes no se desbloqueaba nunca en Dreamcast.
+- Nuevo: vibración del Jump Pack al recibir un golpe y al morir (fuerza aún sin ajustar en consola real).
 - Quitada del menú de sonido la opción de frecuencia y bits, que en Dreamcast no tenía efecto (la mezcla va
   siempre a 22 050 Hz).
 
