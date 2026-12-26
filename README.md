@@ -162,6 +162,7 @@ The disc maker always uses the latest engine: to get these fixes, just make your
 **26 December 2026**
 
 - Fixed: the game stayed on a black screen when the game ended (after losing the last life).
+- Fixed: a memory error after finishing a stage that could cause random freezes in maps and menus.
 - New: soft reset with A+B+X+Y+Start, which exits to the console menu.
 - Removed the frequency and bits option from the sound menu; it had no effect on Dreamcast (mixing is
   always at 22,050 Hz).
@@ -369,6 +370,7 @@ crear el disco.
 **26 de diciembre de 2026**
 
 - Corregido: el juego se quedaba en negro al terminar la partida (tras perder la última vida).
+- Corregido: un error de memoria al acabar una fase que podía dar cuelgues aleatorios en mapas y menús.
 - Nuevo: reinicio suave con A+B+X+Y+Start, que sale al menú de la consola.
 - Quitada del menú de sonido la opción de frecuencia y bits, que en Dreamcast no tenía efecto (la mezcla va
   siempre a 22 050 Hz).
