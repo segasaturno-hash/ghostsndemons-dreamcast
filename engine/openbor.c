@@ -3560,6 +3560,14 @@ int music(char *filename, int loop, long offset)
     {
         return 0;
     }
+#ifdef DC
+    {
+        /* SOLO pruebas (data/dcnomusic.txt): musica a volumen 0, para capturar los efectos solos */
+        extern int compat_nomusic;
+        static int nomus = -1;
+        if(nomus < 0) compat_nomusic = nomus = testpackfile("data/dcnomusic.txt", packfile) >= 0;
+    }
+#endif
     if(!sound_open_music(filename, packfile, savedata.musicvol, loop, offset))
     {
         printf("\nCan't play music file '%s'\n", filename);
