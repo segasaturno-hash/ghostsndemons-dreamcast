@@ -5818,6 +5818,20 @@ int free_model(s_model *model)
         }
         if(pn) printf("(%d animaciones prestadas retiradas) ", pn);
     }
+    /* lo mismo con la lista de armas: set_model_ex tambien la presta (newmodel->weapon = model->weapon) */
+    if(hasFreetype(model, MF_WEAPONS) && model->weapon && model->ownweapons)
+    {
+        int pc, pn = 0;
+        for(pc = 0; pc < models_cached; pc++)
+        {
+            s_model *pm = model_cache[pc].model;
+            if(!pm || pm == model || pm->weapon != model->weapon) continue;
+            pm->weapon = NULL;
+            pm->numweapons = 0;
+            pn++;
+        }
+        if(pn) printf("(%d listas de armas prestadas retiradas) ", pn);
+    }
 #endif
 
     if(hasFreetype(model, MF_ANIMLIST))
@@ -17329,6 +17343,15 @@ void kill_all()
     ent_count = ent_max = ent_stack_size = 0;
     if(ent_list_size > COMPAT_ENT_CHUNK) //shrinking...
     {
+#ifdef DC
+        /* compat-jugador-colgado: en DC la lista crece de 50 en 50, asi que casi toda fase la libera aqui.
+           player[].ent quedaba apuntando a una entidad liberada y cada pulsacion en menus, mapas o titulo
+           escribia en ella (pl->ent->movetime). En PC nunca se libera (trozo = MAX_ENTS). */
+        for(i = 0; i < MAX_PLAYERS; i++)
+        {
+            player[i].ent = NULL;
+        }
+#endif
         free_ents();
         alloc_ents(); //this shouldn't return 0, because the list shrinks...
     }
@@ -30371,7 +30394,7 @@ void inputrefresh()
                J (salto) S (especial) o '-' (ninguna). Las lineas '# texto' dan nombre a la prueba siguiente. */
             static int mv_on = -1;
             static unsigned mv_n = 0, mv_i = 0, mv_t0 = 0, mv_warm = 0, mv_state = 0;
-            static struct { unsigned hold, wait; u32 keys, keys2; int hp, weap, magic; char label[56]; char txt[12]; char go[32]; } mv[300];
+            static struct { unsigned hold, wait; u32 keys, keys2; int hp, weap, magic; char label[56]; char txt[12]; char go[32]; } mv[400];
             static int mv_last = -999, mv_hp_next = 0, mv_weap_next = 0, mv_magic_next = 0;
             static char mv_goto_next[32] = "";
             static u32 mv_prev = 0;
@@ -30383,7 +30406,7 @@ void inputrefresh()
                 if(buffer_pakfile("data/dcmoves.txt", &buf, &size) == 1 && buf)
                 {
                     buf[size] = 0;
-                    for(q = strtok(buf, "\r\n"); q && mv_n < 300; q = strtok(NULL, "\r\n"))
+                    for(q = strtok(buf, "\r\n"); q && mv_n < 400; q = strtok(NULL, "\r\n"))
                     {
                         unsigned hold = 0, wait = 0, k;
                         char keys[16] = "";
@@ -30575,16 +30598,18 @@ void inputrefresh()
             {
                 /* SOLO pruebas (data/dcmenu.txt): fuera de las fases pulsa START y ATAQUE por turnos para cruzar
                    titulo, menus, escenas y creditos sin mando (prueba del arranque normal y de los finales) */
-                static int mn_on = -1;
+                static int mn_on = -1, mn_nocont = 0;
                 static unsigned mn_c = 0;
                 if(mn_on < 0)
                 {
                     char *buf = NULL;
                     size_t size = 0;
                     mn_on = (buffer_pakfile("data/dcmenu.txt", &buf, &size) == 1);
+                    /* "nocontinue": dentro de una fase no pulsa nada (deja agotarse el CONTINUE para llegar a GAME OVER) */
+                    if(mn_on && buf && size >= 10 && strncmp(buf, "nocontinue", 10) == 0) mn_nocont = 1;
                     if(buf) free(buf);
                 }
-                if(mn_on && p == 0 && !pl->ent)
+                if(mn_on && p == 0 && !(pl->ent && pl->ent->exists) && !(mn_nocont && level))
                 {
                     mn_c++;
                     if((mn_c % 120) == 60) { pl->keys |= FLAG_START; pl->newkeys |= FLAG_START; }
